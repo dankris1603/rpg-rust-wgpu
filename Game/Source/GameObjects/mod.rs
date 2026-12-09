@@ -1,0 +1,16 @@
+#[path = "EnemyObject.rs"]
+pub mod enemy_object;
+#[path = "GameObject.rs"]
+pub mod game_object;
+#[path = "ItemObject.rs"]
+pub mod item_object;
+#[path = "NatureObject.rs"]
+pub mod nature_object;
+#[path = "NPCObject.rs"]
+pub mod npc_object;
+#[path = "PlayerObject.rs"]
+pub mod player_object;
+#[path = "PropObject.rs"]
+pub mod prop_object;
+#[path = "TerrainObject.rs"]
+pub mod terrain_object;

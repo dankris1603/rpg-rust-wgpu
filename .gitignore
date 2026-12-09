@@ -1,0 +1,20 @@
+# Rust / Cargo
+/Game/target/
+**/*.rs.bk
+
+# Builds e artefatos
+/Build/
+*.exe
+*.pdb
+*.ilk
+
+# Python (Asset Cooker)
+.venv/
+__pycache__/
+*.pyc
+
+# IDEs / Sistema
+.vs/
+.vscode/
+Thumbs.db
+.DS_Store

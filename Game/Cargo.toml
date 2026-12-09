@@ -1,0 +1,34 @@
+[package]
+name = "rpg_game"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rpg_game"
+path = "Source/Main.rs"
+
+[dependencies]
+wgpu = "24.0.5"
+winit = "0.30.13"
+glam = "0.29.3"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+pollster = "0.4.0"
+log = "0.4.35"
+env_logger = "0.11.12"
+
+# Crates para próximas milestones (habilitar quando houver acesso ao crates.io):
+# egui = "0.31"
+# egui-wgpu = "0.31"
+# egui-winit = "0.31"
+# rapier3d = "0.23"
+# cpal = "0.15"
+# qoi = "0.4"
+# rayon = "1.10"
+
+[profile.dev-opt]
+inherits = "dev"
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
