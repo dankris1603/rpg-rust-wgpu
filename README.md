@@ -1,0 +1,80 @@
+# RPG Mundo Aberto — Rust + wgpu
+
+> **Teste prático do curso: Masterclass Game Dev com IA** (Uniday Studio)
+
+Este repositório é um experimento prático aplicando a metodologia da **Masterclass Game Dev com IA** — originalmente especificada para **C++ / raylib (OpenGL) / Jolt / Dear ImGui** — realizando o port completo para **Rust + `wgpu` (Vulkan / DirectX 12)** com foco em ganho de desempenho na GPU, *instancing* nativo e desenvolvimento incremental por milestones.
+
+---
+
+## Objetivo do Teste Prático
+
+- Validar a viabilidade de portar uma engine de RPG 3D de mundo aberto criada com auxílio de IA para **Rust + `wgpu`**.
+- Comparar a fluidez e o *throughput* gráfico ao sair do OpenGL (`raylib`) para uma API moderna (`wgpu` sobre Vulkan/DX12), utilizando **GPU Instancing**, **Cascade Shadow Maps (3 cascades)** e **GPU Skinning** em **WGSL**.
+- Manter a mesma organização de pastas, convenções e milestones do projeto original (`CLAUDE.md` → `CLAUDE_RUST.md`).
+
+---
+
+## Stack Atual
+
+- **Linguagem:** Rust
+- **Gráficos & Shaders:** `wgpu` (Vulkan / DX12) + **WGSL**
+- **Janela & Input:** `winit`
+- **Matemática:** `glam`
+- **Buffers GPU:** `bytemuck`
+- **Assíncrono / Logs:** `pollster`, `log`, `env_logger`
+- **Ferramentas:** Python (`Tools/AssetCooker.py` — especificação do formato binário `EVCHSKN1`)
+
+---
+
+## Progresso das Milestones
+
+- [x] **Milestone 01 — Estrutura do Projeto:** Arquitetura espelhada em `Game/Source/` (`PascalCase`), detecção de GPU/backend e pipeline `wgpu` inicializado.
+- [x] **Milestone 02 — Jogo "Base" + Sombras:** Movimento `WASD` + corrida (`Shift`) + pulo (`Espaço`), câmera em 3ª pessoa, *GPU instancing* de 400 árvores, toggle de VSync (`V`) e **Cascade Shadow Maps (3 cascades com PCF 3×3 e texel snapping)**.
+- [x] **Milestone 03 — Menu Inicial e de Pausa:** Renderizador 2D nativo em WGSL (`shaders/ui.wgsl`), Menu Principal com câmera orbital, Menu de Pausa (`ESC`) e Menu de Configurações modular (Fullscreen, Qualidade das Sombras, VSync, Sensibilidade e Volume).
+- [x] **Milestone 04 — Personagem com Animações:** Formato binário `EVCHSKN1` e **GPU Skinning** em WGSL (`skinned.wgsl` / `skinned_shadow.wgsl`), com animações de `Idle`, `Walk`, `Run`, `Jump` e `Attack` + sombras articuladas.
+- [x] **Milestone 05 — Vida, XP, Ataques, Itens e Inventário:** HUD de Vida/XP/Nível/Ouro, coleta no chão (`E`), ataque com clique esquerdo, arma visível na mão, troca de visual por armadura e inventário (`Tab`) com seleção, movimentação, uso de poções, equipamento e drop.
+- [x] **Milestone 06 — Inimigos (IA, Animações e Combate):** 200 inimigos configuráveis (`Flying`, `Blob`, `Big`) com patrulha, perseguição, agressividade, diferença de nível (5+), reset na morte do player, barras de vida acima da cabeça (com culling atrás da câmera) e drops de XP/ouro/itens.
+- [ ] **Milestones 07+ — Cenário, Level Editor (F1), Minimapa/Bússola, Quests/NPCs, Áudio Procedural e Pós-processamento.**
+
+---
+
+## Estrutura de Pastas
+
+```text
+├── CLAUDE.md                 # Especificação original (C++ / raylib)
+├── CLAUDE_RUST.md            # Especificação adaptada para Rust + wgpu
+├── Lista de Otimizações.pdf  # Guia de otimizações do curso
+├── Resumo da Masterclass.pdf # Guia metodológico do curso
+├── Game/
+│   ├── Cargo.toml
+│   ├── Source/               # Código-fonte Rust (Main.rs, App.rs, Scene.rs, Renderer.rs, GameObjects/, etc.)
+│   ├── shaders/              # Shaders WGSL (world, shadow, skinned, skinned_shadow, ui)
+│   └── Assets/               # Assets do projeto
+├── Tools/
+│   └── AssetCooker.py        # Ferramenta de cooking incremental
+└── Build/                    # Saídas de build (Debug, Development, Release)
+```
+
+---
+
+## Como Executar
+
+Pré-requisitos: [Rust / Cargo](https://rustup.rs/) instalado e GPU compatível com Vulkan ou DirectX 12.
+
+```powershell
+cd Game
+cargo run --release
+```
+
+### Controles
+| Tecla / Ação | Função |
+| :--- | :--- |
+| **Clique Esquerdo** | Travar cursor / Atacar |
+| **W / A / S / D** | Mover personagem |
+| **Shift Esquerdo** | Correr |
+| **Espaço** | Pular |
+| **Scroll do Mouse** | Zoom da câmera |
+| **E** | Coletar item próximo |
+| **Tab** | Abrir / fechar inventário |
+| **V** | Alternar VSync (`ON` / `OFF`) |
+| **ESC** | Menu de pausa / Soltar cursor |
