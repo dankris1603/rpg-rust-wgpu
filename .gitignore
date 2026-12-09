@@ -2,8 +2,9 @@
 /Game/target/
 **/*.rs.bk
 
-# Builds e artefatos
-/Build/
+# Builds e artefatos (mantendo apenas a estrutura de pastas com .gitkeep)
+/Build/*/*
+!/Build/**/.gitkeep
 *.exe
 *.pdb
 *.ilk
