@@ -11,6 +11,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::camera::ThirdPersonCamera;
 use crate::character_asset::CharacterAsset;
+use crate::dev_tools::DevTools;
 use crate::game_objects::npc_object::QuestData;
 use crate::game_settings::{GameSettings, ShadowQuality};
 use crate::item::INVENTORY_SLOTS;
@@ -44,6 +45,7 @@ pub struct App {
     minimap: Minimap,
     active_npc_dialog: Option<(usize, Option<QuestData>)>,
     level_editor: LevelEditor,
+    dev_tools: DevTools,
 
     keys: HashSet<KeyCode>,
     left_mouse_held: bool,
@@ -55,6 +57,8 @@ pub struct App {
     left_mouse_clicked_editor: bool,
 
     last_frame: Instant,
+    last_dt: f32,
+    last_update_ms: f32,
     fps_timer: f32,
     fps_frames: u32,
     frame_instances: Vec<InstanceRaw>,
@@ -83,6 +87,7 @@ impl App {
             minimap: Minimap::new(),
             active_npc_dialog: None,
             level_editor: LevelEditor::new(),
+            dev_tools: DevTools::new(),
             keys: HashSet::new(),
             left_mouse_held: false,
             right_mouse_held: false,
@@ -92,6 +97,8 @@ impl App {
             right_mouse_clicked: false,
             left_mouse_clicked_editor: false,
             last_frame: Instant::now(),
+            last_dt: 0.016,
+            last_update_ms: 0.0,
             fps_timer: 0.0,
             fps_frames: 0,
             frame_instances: Vec::with_capacity(1024),
@@ -750,6 +757,8 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
+        self.last_dt = dt;
+        let t_upd = Instant::now();
         match self.active_scene {
             ActiveScene::MainMenu => {
                 self.main_menu.update(dt, &self.character_asset);
@@ -813,7 +822,11 @@ impl App {
                         }
                     }
                     self.left_mouse_clicked_editor = false;
-                } else if !self.paused && !self.minimap.is_open && self.active_npc_dialog.is_none() {
+                } else if !self.paused
+                    && !self.minimap.is_open
+                    && self.active_npc_dialog.is_none()
+                    && !self.dev_tools.player_editor_open
+                {
                     let mut forward_input = 0.0;
                     let mut right_input = 0.0;
 
@@ -847,9 +860,13 @@ impl App {
                         jump,
                         &self.character_asset,
                     );
+                    if self.dev_tools.god_mode {
+                        self.scene.player.hp = self.scene.player.max_hp;
+                    }
                 }
             }
         }
+        self.last_update_ms = t_upd.elapsed().as_secs_f32() * 1000.0;
 
         self.fps_timer += dt;
         self.fps_frames += 1;
@@ -890,6 +907,8 @@ impl App {
         self.ui_draw.clear();
 
         let mut pending_action = MenuAction::None;
+        let mut collect_ms = 0.0_f32;
+        let ui_ms;
 
         let (view_proj, eye, focus_pos, skinned_draw) = match self.active_scene {
             ActiveScene::MainMenu => {
@@ -898,6 +917,7 @@ impl App {
                 let (vp, e) = self.main_menu.camera_matrices(aspect);
                 let sk = self.main_menu.skinned_draw();
 
+                let t_ui = Instant::now();
                 if self.settings_menu.open {
                     self.ui_draw
                         .rect(0.0, 0.0, screen_w, screen_h, uistyle::OVERLAY_DIM);
@@ -914,6 +934,7 @@ impl App {
                         self.main_menu
                             .draw_ui(&mut self.ui_draw, &ui_input, screen_w, screen_h);
                 }
+                ui_ms = t_ui.elapsed().as_secs_f32() * 1000.0;
                 (vp, e, Vec3::ZERO, sk)
             }
             ActiveScene::Gameplay => {
@@ -928,6 +949,7 @@ impl App {
                 if self.level_editor.active {
                     let vp = self.level_editor.view_proj_matrix(aspect);
                     let e = self.level_editor.cam_pos;
+                    let t_col = Instant::now();
                     self.scene
                         .collect_instances(vp, e, &mut self.frame_instances);
                     let ctrl = self.keys.contains(&KeyCode::ControlLeft)
@@ -937,6 +959,9 @@ impl App {
                         ctrl,
                         &mut self.frame_instances,
                     );
+                    collect_ms = t_col.elapsed().as_secs_f32() * 1000.0;
+
+                    let t_ui = Instant::now();
                     self.level_editor.draw_ui(
                         &mut self.ui_draw,
                         &ui_input,
@@ -944,15 +969,21 @@ impl App {
                         screen_h,
                         &mut self.scene,
                     );
+                    self.dev_tools
+                        .draw_perf_monitor(&mut self.ui_draw, screen_w, screen_h);
+                    ui_ms = t_ui.elapsed().as_secs_f32() * 1000.0;
                     (vp, e, e + self.level_editor.forward() * 12.0, sk)
                 } else {
                     let target = self.scene.camera_target();
                     let (vp, e) = self
                         .camera
                         .view_proj_matrix(target, |x, z| self.scene.terrain.sample_height(x, z));
+                    let t_col = Instant::now();
                     self.scene
                         .collect_instances(vp, e, &mut self.frame_instances);
+                    collect_ms = t_col.elapsed().as_secs_f32() * 1000.0;
 
+                    let t_ui = Instant::now();
                     self.draw_enemy_nameplates(vp, screen_w, screen_h);
                     self.draw_npc_nameplates(vp, screen_w, screen_h);
                     self.draw_hud(screen_w, screen_h);
@@ -993,7 +1024,22 @@ impl App {
                         );
                     } else if self.active_npc_dialog.is_some() {
                         self.draw_npc_dialog(&ui_input, screen_w, screen_h);
+                    } else if self.dev_tools.player_editor_open {
+                        if self.dev_tools.draw_player_editor(
+                            &mut self.ui_draw,
+                            &ui_input,
+                            screen_w,
+                            screen_h,
+                            &mut self.scene,
+                            &self.minimap,
+                        ) {
+                            self.dev_tools.player_editor_open = false;
+                            self.set_cursor_captured(true);
+                        }
                     }
+                    self.dev_tools
+                        .draw_perf_monitor(&mut self.ui_draw, screen_w, screen_h);
+                    ui_ms = t_ui.elapsed().as_secs_f32() * 1000.0;
                     (vp, e, self.scene.player.pos, sk)
                 }
             }
@@ -1003,6 +1049,7 @@ impl App {
             return;
         };
 
+        let t_render = Instant::now();
         match renderer.render(
             view_proj,
             eye,
@@ -1022,6 +1069,14 @@ impl App {
                 log::warn!("Erro ao renderizar frame: {:?}", e);
             }
         }
+        let render_ms = t_render.elapsed().as_secs_f32() * 1000.0;
+        self.dev_tools.perf.rendered_instances = self.frame_instances.len();
+        self.dev_tools.perf.total_nature = self.scene.nature.len();
+        self.dev_tools.perf.total_enemies = self.scene.enemies.len();
+        self.dev_tools.perf.shadow_cascades = renderer.last_cascade_counts;
+        self.dev_tools.perf.ui_vertices = self.ui_draw.vertices.len();
+        self.dev_tools
+            .update_ema(self.last_dt, self.last_update_ms, collect_ms, ui_ms, render_ms);
 
         if pending_action != MenuAction::None {
             self.apply_menu_action(pending_action, event_loop);
@@ -1098,6 +1153,7 @@ impl ApplicationHandler for App {
                         && !self.inventory_open
                         && !self.minimap.is_open
                         && self.active_npc_dialog.is_none()
+                        && !self.dev_tools.player_editor_open
                     {
                         if !self.mouse_captured {
                             self.set_cursor_captured(true);
@@ -1187,6 +1243,9 @@ impl ApplicationHandler for App {
                                 } else if self.active_npc_dialog.is_some() {
                                     self.active_npc_dialog = None;
                                     self.set_cursor_captured(true);
+                                } else if self.dev_tools.player_editor_open {
+                                    self.dev_tools.player_editor_open = false;
+                                    self.set_cursor_captured(true);
                                 } else {
                                     self.paused = !self.paused;
                                     self.set_cursor_captured(!self.paused);
@@ -1201,12 +1260,32 @@ impl ApplicationHandler for App {
                             self.inventory_open = false;
                             self.minimap.is_open = false;
                             self.active_npc_dialog = None;
+                            self.dev_tools.player_editor_open = false;
                             let p_pos = self.scene.player.pos;
                             self.level_editor.toggle(&mut self.scene, p_pos);
                             self.set_cursor_captured(!self.level_editor.active);
                             self.keys.clear();
                             self.left_mouse_held = false;
                             self.right_mouse_held = false;
+                        }
+                    } else if code == KeyCode::F2 && !repeat {
+                        #[cfg(any(debug_assertions, feature = "dev-tools"))]
+                        if self.active_scene == ActiveScene::Gameplay && !self.paused {
+                            if self.level_editor.active {
+                                let p_pos = self.scene.player.pos;
+                                self.level_editor.toggle(&mut self.scene, p_pos);
+                            }
+                            self.inventory_open = false;
+                            self.minimap.is_open = false;
+                            self.active_npc_dialog = None;
+                            self.dev_tools.player_editor_open = !self.dev_tools.player_editor_open;
+                            self.set_cursor_captured(!self.dev_tools.player_editor_open);
+                            self.keys.clear();
+                        }
+                    } else if code == KeyCode::F3 && !repeat {
+                        #[cfg(any(debug_assertions, feature = "dev-tools"))]
+                        if self.active_scene == ActiveScene::Gameplay {
+                            self.dev_tools.perf_monitor_open = !self.dev_tools.perf_monitor_open;
                         }
                     } else if code == KeyCode::KeyM && !repeat {
                         if self.active_scene == ActiveScene::Gameplay
@@ -1292,6 +1371,7 @@ impl ApplicationHandler for App {
             && !self.inventory_open
             && !self.minimap.is_open
             && self.active_npc_dialog.is_none()
+            && !self.dev_tools.player_editor_open
         {
             if self.level_editor.active {
                 if self.right_mouse_held {

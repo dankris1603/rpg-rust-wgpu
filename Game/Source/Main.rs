@@ -6,6 +6,8 @@ mod audio_system;
 mod camera;
 #[path = "CharacterAsset.rs"]
 mod character_asset;
+#[path = "DevTools.rs"]
+mod dev_tools;
 #[path = "GameObjects/mod.rs"]
 mod game_objects;
 #[path = "GameSettings.rs"]

@@ -159,6 +159,7 @@ pub struct Renderer {
     pub vsync_enabled: bool,
     pub size: winit::dpi::PhysicalSize<u32>,
     pub gpu_info: GpuInfo,
+    pub last_cascade_counts: [usize; 3],
 
     world_pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
@@ -843,6 +844,7 @@ impl Renderer {
             vsync_enabled,
             size,
             gpu_info,
+            last_cascade_counts: [0; 3],
             world_pipeline,
             camera_buffer,
             camera_bind_group,
@@ -1133,6 +1135,7 @@ impl Renderer {
                 );
             }
         }
+        self.last_cascade_counts = cascade_counts;
 
         if let Some(sk) = skinned_draw {
             self.queue.write_buffer(

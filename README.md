@@ -84,4 +84,6 @@ cargo run --release
 | **M** | Abrir / fechar mapa do mundo |
 | **V** | Alternar VSync (`ON` / `OFF`) |
 | **F1** | Abrir / fechar Level Editor (modos Debug / `dev-tools`) |
+| **F2** | Editor do Player — nível, vida, XP, ouro, teleporte (Debug / `dev-tools`) |
+| **F3** | Monitor de Performance — FPS, timings e contadores (Debug / `dev-tools`) |
 | **ESC** | Menu de pausa / Soltar cursor |
