@@ -3,9 +3,10 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
+use crate::audio_system::AudioCue;
 use crate::camera::ThirdPersonCamera;
 use crate::character_asset::CharacterAsset;
-use crate::game_objects::enemy_object::{EnemyCategory, EnemyObject};
+use crate::game_objects::enemy_object::{EnemyCategory, EnemyObject, EnemyState};
 use crate::game_objects::game_object::GameObject;
 use crate::game_objects::item_object::ItemObject;
 use crate::game_objects::nature_object::{LodLevel, NatureKind, NatureObject};
@@ -52,6 +53,8 @@ pub struct Scene {
     pub lod: LodSettings,
     pub minimap_dirty: bool,
     pub elapsed_time: f32,
+    pub pending_audio: Vec<AudioCue>,
+    footstep_timer: f32,
     static_instances_cache: Vec<InstanceRaw>,
     drop_rng: u32,
 }
@@ -148,6 +151,8 @@ impl Scene {
             lod: LodSettings::default(),
             minimap_dirty: true,
             elapsed_time: 0.0,
+            pending_audio: Vec::with_capacity(16),
+            footstep_timer: 0.05,
             static_instances_cache: Vec::with_capacity(2048),
             drop_rng: 1337,
         };
@@ -398,6 +403,17 @@ impl Scene {
             &self.nature,
         );
 
+        let is_moving = forward_input.abs() > 0.01 || right_input.abs() > 0.01;
+        if self.player.on_ground && is_moving {
+            self.footstep_timer -= dt;
+            if self.footstep_timer <= 0.0 {
+                self.pending_audio.push(AudioCue::Footstep);
+                self.footstep_timer = if sprint { 0.30 } else { 0.44 };
+            }
+        } else {
+            self.footstep_timer = 0.05;
+        }
+
         // Ataque do player contra inimigos próximos à frente
         if self.player.take_attack_hit() {
             let atk = self.player.attack_power();
@@ -420,22 +436,33 @@ impl Scene {
                     } else {
                         1.0
                     };
-                    if dot > -0.15 && enemy.take_damage(atk) {
-                        gained_xp += enemy.xp_reward();
-                        gained_gold += enemy.gold_reward();
-                        drops.push((enemy.pos, ItemType::Potion));
-                        if let Some(q) = &mut self.active_quest {
-                            if enemy.category == q.target_category && q.current_kills < q.required_kills {
-                                q.current_kills += 1;
+                    if dot > -0.15 {
+                        if enemy.take_damage(atk) {
+                            self.pending_audio.push(AudioCue::EnemyDeath);
+                            gained_xp += enemy.xp_reward();
+                            gained_gold += enemy.gold_reward();
+                            drops.push((enemy.pos, ItemType::Potion));
+                            if let Some(q) = &mut self.active_quest {
+                                if enemy.category == q.target_category
+                                    && q.current_kills < q.required_kills
+                                {
+                                    q.current_kills += 1;
+                                }
                             }
+                        } else {
+                            self.pending_audio.push(AudioCue::Hit);
                         }
                     }
                 }
             }
 
             if gained_xp > 0.0 {
+                let prev_level = self.player.level;
                 self.player.add_xp(gained_xp);
                 self.player.gold += gained_gold;
+                if self.player.level > prev_level {
+                    self.pending_audio.push(AudioCue::LevelUp);
+                }
             }
             for (pos, _) in drops {
                 // ~10% de chance de dropar um item aleatório ao derrotar inimigo
@@ -463,14 +490,26 @@ impl Scene {
         let p_pos = self.player.pos;
         let p_lvl = self.player.level;
         for enemy in &mut self.enemies {
+            let prev_state = enemy.state;
             total_damage += enemy.update_ai(dt, p_pos, p_lvl, &self.terrain);
+            if prev_state != EnemyState::Chase && enemy.state == EnemyState::Chase {
+                self.pending_audio.push(AudioCue::EnemyAlert);
+            }
+            if prev_state != EnemyState::Attack && enemy.state == EnemyState::Attack {
+                self.pending_audio.push(AudioCue::EnemyAttack);
+            }
         }
 
-        if total_damage > 0.0 && self.player.take_damage(total_damage) {
-            let spawn_y = self.terrain.sample_height(0.0, 0.0);
-            self.player.respawn(spawn_y);
-            for enemy in &mut self.enemies {
-                enemy.reset_to_patrol();
+        if total_damage > 0.0 {
+            if self.player.take_damage(total_damage) {
+                self.pending_audio.push(AudioCue::PlayerDeath);
+                let spawn_y = self.terrain.sample_height(0.0, 0.0);
+                self.player.respawn(spawn_y);
+                for enemy in &mut self.enemies {
+                    enemy.reset_to_patrol();
+                }
+            } else {
+                self.pending_audio.push(AudioCue::PlayerHit);
             }
         }
     }

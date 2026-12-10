@@ -22,6 +22,122 @@ fn shadow_resolution(quality: ShadowQuality) -> u32 {
     }
 }
 
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PostProcessSettings {
+    pub sky_enabled: bool,
+    pub time_of_day: f32,
+    pub sun_size: f32,
+    pub cloud_density: f32,
+    pub fresnel_strength: f32,
+    pub ssao_enabled: bool,
+    pub ssao_radius: f32,
+    pub ssao_bias: f32,
+    pub ssao_intensity: f32,
+    pub bloom_enabled: bool,
+    pub bloom_threshold: f32,
+    pub bloom_intensity: f32,
+    pub dof_enabled: bool,
+    pub dof_focus_dist: f32,
+    pub dof_focus_range: f32,
+    pub dof_strength: f32,
+    pub fog_enabled: bool,
+    pub fog_start: f32,
+    pub fog_end: f32,
+    pub fog_density: f32,
+    pub exposure: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub vignette: f32,
+}
+
+impl Default for PostProcessSettings {
+    fn default() -> Self {
+        Self {
+            sky_enabled: true,
+            time_of_day: 10.5,
+            sun_size: 1.0,
+            cloud_density: 0.55,
+            fresnel_strength: 0.14,
+            ssao_enabled: true,
+            ssao_radius: 1.1,
+            ssao_bias: 0.025,
+            ssao_intensity: 0.55,
+            bloom_enabled: true,
+            bloom_threshold: 0.85,
+            bloom_intensity: 0.30,
+            dof_enabled: true,
+            dof_focus_dist: 12.0,
+            dof_focus_range: 45.0,
+            dof_strength: 0.30,
+            fog_enabled: true,
+            fog_start: 70.0,
+            fog_end: 320.0,
+            fog_density: 0.85,
+            exposure: 1.15,
+            contrast: 1.06,
+            saturation: 1.10,
+            vignette: 0.25,
+        }
+    }
+}
+
+impl PostProcessSettings {
+    pub fn sun_direction(&self) -> Vec3 {
+        let angle = ((self.time_of_day - 6.0) / 24.0) * std::f32::consts::TAU;
+        Vec3::new(angle.cos() * 0.85, angle.sin(), 0.35).normalize()
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct SkyUniform {
+    inv_view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct SsaoUniform {
+    inv_proj: [[f32; 4]; 4],
+    proj: [[f32; 4]; 4],
+    screen_size: [f32; 4],
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct BloomUniform {
+    texel_dir: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct PostUniform {
+    inv_proj: [[f32; 4]; 4],
+    sun_dir: [f32; 4],
+    screen_size: [f32; 4],
+    fog_params: [f32; 4],
+    dof_params: [f32; 4],
+    color_params: [f32; 4],
+    fx_params: [f32; 4],
+}
+
+struct PostProcessTargets {
+    scene_color_view: wgpu::TextureView,
+    ssao_view: wgpu::TextureView,
+    bloom_a_view: wgpu::TextureView,
+    bloom_b_view: wgpu::TextureView,
+    ssao_bg: wgpu::BindGroup,
+    bloom_prefilter_bg: wgpu::BindGroup,
+    bloom_blur_h_bg: wgpu::BindGroup,
+    bloom_blur_v_bg: wgpu::BindGroup,
+    post_bg: wgpu::BindGroup,
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub struct Vertex {
@@ -192,6 +308,26 @@ pub struct Renderer {
     skinned_index_count: u32,
 
     depth_view: wgpu::TextureView,
+
+    pub post_settings: PostProcessSettings,
+    sky_time: f32,
+    sky_pipeline: wgpu::RenderPipeline,
+    sky_uniform_buffer: wgpu::Buffer,
+    sky_bind_group: wgpu::BindGroup,
+    ssao_pipeline: wgpu::RenderPipeline,
+    ssao_uniform_buffer: wgpu::Buffer,
+    ssao_bgl: wgpu::BindGroupLayout,
+    bloom_prefilter_pipeline: wgpu::RenderPipeline,
+    bloom_blur_pipeline: wgpu::RenderPipeline,
+    bloom_h_buffer: wgpu::Buffer,
+    bloom_v_buffer: wgpu::Buffer,
+    bloom_pre_buffer: wgpu::Buffer,
+    bloom_bgl: wgpu::BindGroupLayout,
+    post_pipeline: wgpu::RenderPipeline,
+    post_uniform_buffer: wgpu::Buffer,
+    post_bgl: wgpu::BindGroupLayout,
+    post_sampler: wgpu::Sampler,
+    post_targets: PostProcessTargets,
 
     cube_vb: wgpu::Buffer,
     cube_ib: wgpu::Buffer,
@@ -459,7 +595,7 @@ impl Renderer {
                 module: &world_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -732,7 +868,7 @@ impl Renderer {
                 module: &skinned_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -835,6 +971,383 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
+        // Pós-processamento e Skybox Dinâmico
+        let post_settings = PostProcessSettings::default();
+        let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Post Linear Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        // Skybox
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Skybox Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/skybox.wgsl").into()),
+        });
+        let sky_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sky Uniform Buffer"),
+            size: std::mem::size_of::<SkyUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Sky BGL"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let sky_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Sky Bind Group"),
+            layout: &sky_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sky_uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Sky Pipeline Layout"),
+            bind_group_layouts: &[&sky_bgl],
+            push_constant_ranges: &[],
+        });
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Sky Pipeline"),
+            layout: Some(&sky_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // SSAO
+        let ssao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("SSAO Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/ssao.wgsl").into()),
+        });
+        let ssao_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SSAO Uniform Buffer"),
+            size: std::mem::size_of::<SsaoUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ssao_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("SSAO BGL"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let ssao_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("SSAO Pipeline Layout"),
+            bind_group_layouts: &[&ssao_bgl],
+            push_constant_ranges: &[],
+        });
+        let ssao_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("SSAO Pipeline"),
+            layout: Some(&ssao_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &ssao_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &ssao_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // Bloom
+        let bloom_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Bloom Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/bloom.wgsl").into()),
+        });
+        let bloom_pre_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Bloom Pre Uniform"),
+            size: std::mem::size_of::<BloomUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bloom_h_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Bloom H Uniform"),
+            size: std::mem::size_of::<BloomUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bloom_v_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Bloom V Uniform"),
+            size: std::mem::size_of::<BloomUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Bloom BGL"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bloom_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Bloom Pipeline Layout"),
+            bind_group_layouts: &[&bloom_bgl],
+            push_constant_ranges: &[],
+        });
+        let bloom_prefilter_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Bloom Prefilter Pipeline"),
+            layout: Some(&bloom_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &bloom_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bloom_shader,
+                entry_point: Some("fs_prefilter"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let bloom_blur_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Bloom Blur Pipeline"),
+            layout: Some(&bloom_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &bloom_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bloom_shader,
+                entry_point: Some("fs_blur"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // Composite Post-Processing
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("PostProcess Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/postprocess.wgsl").into()),
+        });
+        let post_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Post Uniform Buffer"),
+            size: std::mem::size_of::<PostUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Post BGL"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Post Pipeline Layout"),
+            bind_group_layouts: &[&post_bgl],
+            push_constant_ranges: &[],
+        });
+        let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("PostProcess Pipeline"),
+            layout: Some(&post_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &post_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let post_targets = Self::create_post_targets(
+            &device,
+            config.width,
+            config.height,
+            &depth_view,
+            &post_sampler,
+            &ssao_bgl,
+            &ssao_uniform_buffer,
+            &bloom_bgl,
+            &bloom_pre_buffer,
+            &bloom_h_buffer,
+            &bloom_v_buffer,
+            &post_bgl,
+            &post_uniform_buffer,
+        );
+
         Self {
             surface,
             device,
@@ -872,6 +1385,25 @@ impl Renderer {
             skinned_ib,
             skinned_index_count: character.indices.len() as u32,
             depth_view,
+            post_settings,
+            sky_time: 0.0,
+            sky_pipeline,
+            sky_uniform_buffer,
+            sky_bind_group,
+            ssao_pipeline,
+            ssao_uniform_buffer,
+            ssao_bgl,
+            bloom_prefilter_pipeline,
+            bloom_blur_pipeline,
+            bloom_h_buffer,
+            bloom_v_buffer,
+            bloom_pre_buffer,
+            bloom_bgl,
+            post_pipeline,
+            post_uniform_buffer,
+            post_bgl,
+            post_sampler,
+            post_targets,
             cube_vb,
             cube_ib,
             cube_index_count: indices.len() as u32,
@@ -992,10 +1524,138 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_post_targets(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        depth_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        ssao_bgl: &wgpu::BindGroupLayout,
+        ssao_uniform_buffer: &wgpu::Buffer,
+        bloom_bgl: &wgpu::BindGroupLayout,
+        bloom_pre_buffer: &wgpu::Buffer,
+        bloom_h_buffer: &wgpu::Buffer,
+        bloom_v_buffer: &wgpu::Buffer,
+        post_bgl: &wgpu::BindGroupLayout,
+        post_uniform_buffer: &wgpu::Buffer,
+    ) -> PostProcessTargets {
+        let w = width.max(1);
+        let h = height.max(1);
+        let hw = (w / 2).max(1);
+        let hh = (h / 2).max(1);
+
+        let make_tex = |label: &str, tw: u32, th: u32, format: wgpu::TextureFormat| {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: tw,
+                    height: th,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            tex.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+
+        let scene_color_view = make_tex("Scene HDR Color", w, h, HDR_FORMAT);
+        let ssao_view = make_tex("SSAO Texture", hw, hh, wgpu::TextureFormat::Rgba8Unorm);
+        let bloom_a_view = make_tex("Bloom Tex A", hw, hh, HDR_FORMAT);
+        let bloom_b_view = make_tex("Bloom Tex B", hw, hh, HDR_FORMAT);
+
+        let ssao_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SSAO BG"),
+            layout: ssao_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ssao_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+            ],
+        });
+
+        let make_bloom_bg = |label: &str, buf: &wgpu::Buffer, view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: bloom_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        };
+
+        let bloom_prefilter_bg = make_bloom_bg("Bloom Pre BG", bloom_pre_buffer, &scene_color_view);
+        let bloom_blur_h_bg = make_bloom_bg("Bloom H BG", bloom_h_buffer, &bloom_a_view);
+        let bloom_blur_v_bg = make_bloom_bg("Bloom V BG", bloom_v_buffer, &bloom_b_view);
+
+        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Post BG"),
+            layout: post_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: post_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&scene_color_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&ssao_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&bloom_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+
+        PostProcessTargets {
+            scene_color_view,
+            ssao_view,
+            bloom_a_view,
+            bloom_b_view,
+            ssao_bg,
+            bloom_prefilter_bg,
+            bloom_blur_h_bg,
+            bloom_blur_v_bg,
+            post_bg,
+        }
     }
 
     pub fn sync_terrain(&mut self, terrain: &mut TerrainObject) {
@@ -1018,11 +1678,35 @@ impl Renderer {
             self.config.height = new_size.height;
             self.surface.configure(&self.device, &self.config);
             self.depth_view = Self::create_depth_view(&self.device, new_size.width, new_size.height);
+            self.post_targets = Self::create_post_targets(
+                &self.device,
+                new_size.width,
+                new_size.height,
+                &self.depth_view,
+                &self.post_sampler,
+                &self.ssao_bgl,
+                &self.ssao_uniform_buffer,
+                &self.bloom_bgl,
+                &self.bloom_pre_buffer,
+                &self.bloom_h_buffer,
+                &self.bloom_v_buffer,
+                &self.post_bgl,
+                &self.post_uniform_buffer,
+            );
         }
     }
 
-    fn compute_cascade_matrix(center: Vec3, half_extent: f32, shadow_size: u32) -> Mat4 {
-        let sun = SUN_DIR.normalize();
+    fn compute_cascade_matrix(
+        center: Vec3,
+        half_extent: f32,
+        shadow_size: u32,
+        sun_dir: Vec3,
+    ) -> Mat4 {
+        let mut sun = sun_dir.normalize_or_zero();
+        if sun.y < 0.15 {
+            sun.y = 0.15;
+            sun = sun.normalize();
+        }
         let light_view = Mat4::look_at_rh(center + sun * 120.0, center, Vec3::Y);
 
         let world_units_per_texel = (2.0 * half_extent) / shadow_size as f32;
@@ -1052,16 +1736,24 @@ impl Renderer {
         skinned_draw: Option<&SkinnedDrawCall>,
         ui_draw: &UiDrawList,
     ) -> Result<(), wgpu::SurfaceError> {
+        self.sky_time += 0.016;
+        let sun_dir = self.post_settings.sun_direction();
+
         let cascade_matrices = [
-            Self::compute_cascade_matrix(player_pos, CASCADE_SPLITS[0], self.shadow_size),
-            Self::compute_cascade_matrix(player_pos, CASCADE_SPLITS[1], self.shadow_size),
-            Self::compute_cascade_matrix(Vec3::ZERO, CASCADE_SPLITS[2], self.shadow_size),
+            Self::compute_cascade_matrix(player_pos, CASCADE_SPLITS[0], self.shadow_size, sun_dir),
+            Self::compute_cascade_matrix(player_pos, CASCADE_SPLITS[1], self.shadow_size, sun_dir),
+            Self::compute_cascade_matrix(Vec3::ZERO, CASCADE_SPLITS[2], self.shadow_size, sun_dir),
         ];
 
         let uniform = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 1.0],
-            sun_dir: [SUN_DIR.x, SUN_DIR.y, SUN_DIR.z, 0.0],
+            sun_dir: [
+                sun_dir.x,
+                sun_dir.y,
+                sun_dir.z,
+                self.post_settings.fresnel_strength,
+            ],
             cascade_splits: [
                 CASCADE_SPLITS[0],
                 CASCADE_SPLITS[1],
@@ -1205,12 +1897,108 @@ impl Renderer {
             }
         }
 
-        // 2. Pass Principal do Mundo
+        // Atualiza uniforms de Skybox, SSAO, Bloom e Pós-processamento
+        let fw = self.config.width.max(1) as f32;
+        let fh = self.config.height.max(1) as f32;
+        let hw = (self.config.width / 2).max(1) as f32;
+        let hh = (self.config.height / 2).max(1) as f32;
+        let proj = Mat4::perspective_rh(60.0_f32.to_radians(), fw / fh, 0.1, 800.0);
+        let inv_proj = proj.inverse();
+
+        self.queue.write_buffer(
+            &self.sky_uniform_buffer,
+            0,
+            bytemuck::cast_slice(&[SkyUniform {
+                inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+                camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 1.0],
+                sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
+                params: [
+                    self.sky_time,
+                    self.post_settings.sun_size,
+                    self.post_settings.cloud_density,
+                    if self.post_settings.sky_enabled { 1.0 } else { 0.0 },
+                ],
+            }]),
+        );
+
+        self.queue.write_buffer(
+            &self.ssao_uniform_buffer,
+            0,
+            bytemuck::cast_slice(&[SsaoUniform {
+                inv_proj: inv_proj.to_cols_array_2d(),
+                proj: proj.to_cols_array_2d(),
+                screen_size: [fw, fh, 1.0 / fw, 1.0 / fh],
+                params: [
+                    self.post_settings.ssao_radius,
+                    self.post_settings.ssao_bias,
+                    self.post_settings.ssao_intensity,
+                    if self.post_settings.ssao_enabled { 1.0 } else { 0.0 },
+                ],
+            }]),
+        );
+
+        self.queue.write_buffer(
+            &self.bloom_pre_buffer,
+            0,
+            bytemuck::cast_slice(&[BloomUniform {
+                texel_dir: [1.0 / fw, 1.0 / fh, self.post_settings.bloom_threshold, 0.25],
+            }]),
+        );
+        self.queue.write_buffer(
+            &self.bloom_h_buffer,
+            0,
+            bytemuck::cast_slice(&[BloomUniform {
+                texel_dir: [1.5 / hw, 0.0, 0.0, 0.0],
+            }]),
+        );
+        self.queue.write_buffer(
+            &self.bloom_v_buffer,
+            0,
+            bytemuck::cast_slice(&[BloomUniform {
+                texel_dir: [0.0, 1.5 / hh, 0.0, 0.0],
+            }]),
+        );
+
+        self.queue.write_buffer(
+            &self.post_uniform_buffer,
+            0,
+            bytemuck::cast_slice(&[PostUniform {
+                inv_proj: inv_proj.to_cols_array_2d(),
+                sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
+                screen_size: [fw, fh, 1.0 / fw, 1.0 / fh],
+                fog_params: [
+                    if self.post_settings.fog_enabled { 1.0 } else { 0.0 },
+                    self.post_settings.fog_start,
+                    self.post_settings.fog_end,
+                    self.post_settings.fog_density,
+                ],
+                dof_params: [
+                    if self.post_settings.dof_enabled { 1.0 } else { 0.0 },
+                    self.post_settings.dof_focus_dist,
+                    self.post_settings.dof_focus_range,
+                    self.post_settings.dof_strength,
+                ],
+                color_params: [
+                    self.post_settings.exposure,
+                    self.post_settings.contrast,
+                    self.post_settings.saturation,
+                    self.post_settings.vignette,
+                ],
+                fx_params: [
+                    if self.post_settings.ssao_enabled { 1.0 } else { 0.0 },
+                    self.post_settings.ssao_intensity,
+                    if self.post_settings.bloom_enabled { 1.0 } else { 0.0 },
+                    self.post_settings.bloom_intensity,
+                ],
+            }]),
+        );
+
+        // 2. Pass Principal do Mundo (Offscreen HDR + Skybox Dinâmico)
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("World Pass"),
+                label: Some("World Pass HDR"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &self.post_targets.scene_color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -1233,6 +2021,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
+
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.sky_bind_group, &[]);
+            pass.draw(0..3, 0..1);
 
             if self.terrain_version > 0 {
                 pass.set_pipeline(&self.world_pipeline);
@@ -1260,6 +2052,109 @@ impl Renderer {
                 pass.set_index_buffer(self.skinned_ib.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(0..self.skinned_index_count, 0, 0..1);
             }
+        }
+
+        // 2b. Pass de SSAO (meia resolução)
+        if self.post_settings.ssao_enabled {
+            let mut ssao_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("SSAO Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.post_targets.ssao_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            ssao_pass.set_pipeline(&self.ssao_pipeline);
+            ssao_pass.set_bind_group(0, &self.post_targets.ssao_bg, &[]);
+            ssao_pass.draw(0..3, 0..1);
+        }
+
+        // 2c. Passes de Bloom (Prefilter + Blur H + Blur V)
+        if self.post_settings.bloom_enabled {
+            {
+                let mut pre_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Bloom Prefilter Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.post_targets.bloom_a_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                });
+                pre_pass.set_pipeline(&self.bloom_prefilter_pipeline);
+                pre_pass.set_bind_group(0, &self.post_targets.bloom_prefilter_bg, &[]);
+                pre_pass.draw(0..3, 0..1);
+            }
+            {
+                let mut h_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Bloom Blur H Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.post_targets.bloom_b_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                });
+                h_pass.set_pipeline(&self.bloom_blur_pipeline);
+                h_pass.set_bind_group(0, &self.post_targets.bloom_blur_h_bg, &[]);
+                h_pass.draw(0..3, 0..1);
+            }
+            {
+                let mut v_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Bloom Blur V Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.post_targets.bloom_a_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                });
+                v_pass.set_pipeline(&self.bloom_blur_pipeline);
+                v_pass.set_bind_group(0, &self.post_targets.bloom_blur_v_bg, &[]);
+                v_pass.draw(0..3, 0..1);
+            }
+        }
+
+        // 2d. Pass Final de Pós-processamento (DoF, SSAO, Fog, Bloom, Tone Mapping)
+        {
+            let mut post_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("PostProcess Composite Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            post_pass.set_pipeline(&self.post_pipeline);
+            post_pass.set_bind_group(0, &self.post_targets.post_bg, &[]);
+            post_pass.draw(0..3, 0..1);
         }
 
         // 3. Pass de Interface 2D (Menus, HUD, Pausa)

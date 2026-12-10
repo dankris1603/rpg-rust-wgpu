@@ -5,7 +5,7 @@ use crate::game_objects::item_object::ItemObject;
 use crate::game_objects::nature_object::{NatureKind, NatureObject};
 use crate::game_objects::npc_object::{NPCObject, NpcKind};
 use crate::item::ItemType;
-use crate::renderer::InstanceRaw;
+use crate::renderer::{InstanceRaw, PostProcessSettings};
 use crate::scene::{LodSettings, Scene, DEFAULT_LEVEL_PATH};
 use crate::user_interface::{uistyle, UiDrawList, UiInput};
 
@@ -17,6 +17,7 @@ pub enum EditorTool {
     Items,
     Npcs,
     Lod,
+    Graphics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,6 +362,7 @@ impl LevelEditor {
                 }
             }
             EditorTool::Lod => {}
+            EditorTool::Graphics => {}
         }
     }
 
@@ -453,6 +455,7 @@ impl LevelEditor {
                 ));
             }
             EditorTool::Lod => {}
+            EditorTool::Graphics => {}
         }
     }
 
@@ -463,6 +466,7 @@ impl LevelEditor {
         screen_w: f32,
         screen_h: f32,
         scene: &mut Scene,
+        post: &mut PostProcessSettings,
     ) {
         let (px, py, pw, ph) = self.panel_rect(screen_h);
         ui.panel(px, py, pw, ph);
@@ -503,8 +507,9 @@ impl LevelEditor {
             (EditorTool::Items, "Itens"),
             (EditorTool::Npcs, "NPCs"),
             (EditorTool::Lod, "LOD"),
+            (EditorTool::Graphics, "Graf"),
         ];
-        let tab_w = (pw - 24.0 - 20.0) / 6.0;
+        let tab_w = (pw - 24.0 - 24.0) / 7.0;
         let tab_y = py + 74.0;
         for (i, (tool, label)) in tabs.iter().enumerate() {
             let tx = px + 12.0 + i as f32 * (tab_w + 4.0);
@@ -1002,6 +1007,193 @@ impl LevelEditor {
                 ui.text(cx, cy, 1.4, [0.98, 0.78, 0.18, 1.0], "Amarelo: Medio - 3 cubos (LOD 1)");
                 cy += 18.0;
                 ui.text(cx, cy, 1.4, [0.95, 0.22, 0.22, 1.0], "Vermelho: Limite Culling (LOD 2)");
+            }
+            EditorTool::Graphics => {
+                ui.text(cx, cy, 1.6, uistyle::ACCENT, "SKYBOX & POS-PROCESSAMENTO");
+                cy += 22.0;
+
+                let hw = (cw - 6.0) * 0.5;
+                let (t_sky, _) = ui.compact_button(
+                    cx,
+                    cy,
+                    hw,
+                    24.0,
+                    if post.sky_enabled { "Skybox: ON" } else { "Skybox: OFF" },
+                    post.sky_enabled,
+                    input,
+                );
+                if t_sky {
+                    post.sky_enabled = !post.sky_enabled;
+                }
+                let (t_ssao, _) = ui.compact_button(
+                    cx + hw + 6.0,
+                    cy,
+                    hw,
+                    24.0,
+                    if post.ssao_enabled { "SSAO: ON" } else { "SSAO: OFF" },
+                    post.ssao_enabled,
+                    input,
+                );
+                if t_ssao {
+                    post.ssao_enabled = !post.ssao_enabled;
+                }
+                cy += 28.0;
+
+                let (t_bloom, _) = ui.compact_button(
+                    cx,
+                    cy,
+                    hw,
+                    24.0,
+                    if post.bloom_enabled { "Bloom: ON" } else { "Bloom: OFF" },
+                    post.bloom_enabled,
+                    input,
+                );
+                if t_bloom {
+                    post.bloom_enabled = !post.bloom_enabled;
+                }
+                let (t_dof, _) = ui.compact_button(
+                    cx + hw + 6.0,
+                    cy,
+                    hw,
+                    24.0,
+                    if post.dof_enabled { "DoF: ON" } else { "DoF: OFF" },
+                    post.dof_enabled,
+                    input,
+                );
+                if t_dof {
+                    post.dof_enabled = !post.dof_enabled;
+                }
+                cy += 28.0;
+
+                let (t_fog, _) = ui.compact_button(
+                    cx,
+                    cy,
+                    hw,
+                    24.0,
+                    if post.fog_enabled { "Fog: ON" } else { "Fog: OFF" },
+                    post.fog_enabled,
+                    input,
+                );
+                if t_fog {
+                    post.fog_enabled = !post.fog_enabled;
+                }
+                let (reset_gfx, _) =
+                    ui.compact_button(cx + hw + 6.0, cy, hw, 24.0, "Padrao", false, input);
+                if reset_gfx {
+                    *post = PostProcessSettings::default();
+                    self.set_status("Graficos restaurados!");
+                }
+                cy += 32.0;
+
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Hora do Dia: {:.1}h", post.time_of_day),
+                    &mut post.time_of_day,
+                    0.0,
+                    24.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Nuvens: {:.0}%", post.cloud_density * 100.0),
+                    &mut post.cloud_density,
+                    0.0,
+                    1.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Fresnel: {:.2}", post.fresnel_strength),
+                    &mut post.fresnel_strength,
+                    0.0,
+                    0.45,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("SSAO Intensidade: {:.2}", post.ssao_intensity),
+                    &mut post.ssao_intensity,
+                    0.0,
+                    1.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Bloom Intensidade: {:.2}", post.bloom_intensity),
+                    &mut post.bloom_intensity,
+                    0.0,
+                    1.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("DoF Foco: {:.0}m", post.dof_focus_dist),
+                    &mut post.dof_focus_dist,
+                    3.0,
+                    60.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("DoF Forca: {:.2}", post.dof_strength),
+                    &mut post.dof_strength,
+                    0.0,
+                    1.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Fog Densidade: {:.2}", post.fog_density),
+                    &mut post.fog_density,
+                    0.0,
+                    1.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Exposicao: {:.2}", post.exposure),
+                    &mut post.exposure,
+                    0.5,
+                    2.0,
+                    input,
+                );
+                cy += 34.0;
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Saturacao: {:.2}", post.saturation),
+                    &mut post.saturation,
+                    0.5,
+                    1.8,
+                    input,
+                );
             }
         }
 

@@ -9,6 +9,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+use crate::audio_system::{AudioCue, AudioSystem};
 use crate::camera::ThirdPersonCamera;
 use crate::character_asset::CharacterAsset;
 use crate::dev_tools::DevTools;
@@ -46,6 +47,8 @@ pub struct App {
     active_npc_dialog: Option<(usize, Option<QuestData>)>,
     level_editor: LevelEditor,
     dev_tools: DevTools,
+    audio: AudioSystem,
+    was_ui_hovered: bool,
 
     keys: HashSet<KeyCode>,
     left_mouse_held: bool,
@@ -71,6 +74,7 @@ impl App {
         let mut camera = ThirdPersonCamera::new(settings.width as f32 / settings.height as f32);
         camera.sensitivity = settings.mouse_sensitivity;
         let character_asset = CharacterAsset::load_or_default("Assets/character.evchskn");
+        let audio = AudioSystem::new(settings.master_volume);
 
         Self {
             window: None,
@@ -88,6 +92,8 @@ impl App {
             active_npc_dialog: None,
             level_editor: LevelEditor::new(),
             dev_tools: DevTools::new(),
+            audio,
+            was_ui_hovered: false,
             keys: HashSet::new(),
             left_mouse_held: false,
             right_mouse_held: false,
@@ -191,9 +197,11 @@ impl App {
             }
             MenuAction::VolumeDown => {
                 self.settings.master_volume = (self.settings.master_volume - 0.1).max(0.0);
+                self.audio.set_volume(self.settings.master_volume);
             }
             MenuAction::VolumeUp => {
                 self.settings.master_volume = (self.settings.master_volume + 0.1).min(1.0);
+                self.audio.set_volume(self.settings.master_volume);
             }
         }
     }
@@ -844,7 +852,9 @@ impl App {
                             right_input -= 1.0;
                         }
                         if self.left_mouse_held && self.mouse_captured {
-                            self.scene.player.start_attack();
+                            if self.scene.player.start_attack() {
+                                self.audio.play(AudioCue::Attack);
+                            }
                         }
                     }
 
@@ -862,6 +872,9 @@ impl App {
                     );
                     if self.dev_tools.god_mode {
                         self.scene.player.hp = self.scene.player.max_hp;
+                    }
+                    for cue in self.scene.pending_audio.drain(..) {
+                        self.audio.play(cue);
                     }
                 }
             }
@@ -885,6 +898,14 @@ impl App {
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.ui_draw.any_hovered && !self.was_ui_hovered {
+            self.audio.play(AudioCue::UiHover);
+        }
+        self.was_ui_hovered = self.ui_draw.any_hovered;
+        if self.ui_draw.any_clicked {
+            self.audio.play(AudioCue::UiClick);
+        }
+
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -968,6 +989,7 @@ impl App {
                         screen_w,
                         screen_h,
                         &mut self.scene,
+                        &mut renderer.post_settings,
                     );
                     self.dev_tools
                         .draw_perf_monitor(&mut self.ui_draw, screen_w, screen_h);
@@ -1044,6 +1066,14 @@ impl App {
                 }
             }
         };
+
+        if self.ui_draw.any_hovered && !self.was_ui_hovered {
+            self.audio.play(AudioCue::UiHover);
+        }
+        self.was_ui_hovered = self.ui_draw.any_hovered;
+        if self.ui_draw.any_clicked {
+            self.audio.play(AudioCue::UiClick);
+        }
 
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -1157,8 +1187,8 @@ impl ApplicationHandler for App {
                     {
                         if !self.mouse_captured {
                             self.set_cursor_captured(true);
-                        } else {
-                            self.scene.player.start_attack();
+                        } else if self.scene.player.start_attack() {
+                            self.audio.play(AudioCue::Attack);
                         }
                     } else {
                         self.mouse_clicked = true;
@@ -1297,6 +1327,7 @@ impl ApplicationHandler for App {
                             self.minimap.is_open = !self.minimap.is_open;
                             self.set_cursor_captured(!self.minimap.is_open);
                             self.keys.clear();
+                            self.audio.play(AudioCue::MinimapToggle);
                         }
                     } else if code == KeyCode::Tab && !repeat {
                         if self.active_scene == ActiveScene::Gameplay
@@ -1308,6 +1339,7 @@ impl ApplicationHandler for App {
                             self.inventory_open = !self.inventory_open;
                             self.set_cursor_captured(!self.inventory_open);
                             self.keys.clear();
+                            self.audio.play(AudioCue::InventoryToggle);
                         }
                     } else if code == KeyCode::KeyE && !repeat {
                         if self.active_scene == ActiveScene::Gameplay

@@ -46,10 +46,13 @@ impl PlayerObject {
         }
     }
 
-    pub fn start_attack(&mut self) {
+    pub fn start_attack(&mut self) -> bool {
         if self.attack_timer <= 0.0 {
             self.attack_timer = 0.34;
             self.attack_hit_pending = true;
+            true
+        } else {
+            false
         }
     }
 

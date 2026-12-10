@@ -151,15 +151,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Fresnel sutil aplicado apenas fora das áreas de sombra (conforme CLAUDE.md 6.4)
     let fresnel_base = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0);
-    let fresnel = fresnel_base * 0.14 * ndotl * shadow;
+    let fresnel = fresnel_base * camera.sun_dir.w * ndotl * shadow;
 
     let lit = base_color * (ambient + sun_color * ndotl) + vec3<f32>(fresnel);
-
-    // Fog de distância
-    let dist = length(camera.camera_pos.xyz - in.world_pos);
-    let fog_factor = clamp((dist - 55.0) / 160.0, 0.0, 1.0);
-    let sky_color = vec3<f32>(0.53, 0.72, 0.92);
-
-    let final_color = mix(lit, sky_color, fog_factor);
-    return vec4<f32>(final_color, 1.0);
+    return vec4<f32>(lit, 1.0);
 }

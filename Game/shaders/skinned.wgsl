@@ -112,7 +112,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let ambient = vec3<f32>(0.26, 0.30, 0.36);
     let sun_color = vec3<f32>(1.0, 0.95, 0.86) * 0.98 * shadow;
-    let fresnel = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0) * 0.16 * ndotl * shadow;
+    let fresnel = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0) * camera.sun_dir.w * ndotl * shadow;
 
     let lit = in.color * (ambient + sun_color * ndotl) + vec3<f32>(fresnel);
     return vec4<f32>(lit, 1.0);

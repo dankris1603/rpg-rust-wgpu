@@ -65,6 +65,8 @@ pub struct UiInput {
 pub struct UiDrawList {
     pub vertices: Vec<UiVertex>,
     pub indices: Vec<u32>,
+    pub any_hovered: bool,
+    pub any_clicked: bool,
 }
 
 impl UiDrawList {
@@ -72,12 +74,16 @@ impl UiDrawList {
         Self {
             vertices: Vec::with_capacity(2048),
             indices: Vec::with_capacity(3072),
+            any_hovered: false,
+            any_clicked: false,
         }
     }
 
     pub fn clear(&mut self) {
         self.vertices.clear();
         self.indices.clear();
+        self.any_hovered = false;
+        self.any_clicked = false;
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
@@ -153,6 +159,12 @@ impl UiDrawList {
             && input.mouse_x <= x + w
             && input.mouse_y >= y
             && input.mouse_y <= y + h;
+        if hovered {
+            self.any_hovered = true;
+            if input.clicked {
+                self.any_clicked = true;
+            }
+        }
 
         let bg = if hovered {
             uistyle::BUTTON_HOVER
@@ -190,6 +202,12 @@ impl UiDrawList {
             && input.mouse_x <= x + w
             && input.mouse_y >= y
             && input.mouse_y <= y + h;
+        if hovered {
+            self.any_hovered = true;
+            if input.clicked {
+                self.any_clicked = true;
+            }
+        }
 
         let bg = if selected {
             [0.24, 0.22, 0.14, 0.98]
