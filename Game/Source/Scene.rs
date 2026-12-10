@@ -73,13 +73,13 @@ impl Scene {
         let mut terrain = TerrainObject::new();
         terrain.generate_procedural(42, 6.5, 0.018, 4, 6000);
 
-        let mut nature = Vec::with_capacity(600);
-        for i in 0..600 {
+        let mut nature = Vec::with_capacity(2500);
+        for i in 0..2500 {
             let angle = (i as f32) * 2.39996;
-            let radius = 8.0 + (i as f32).sqrt() * 5.6;
+            let radius = 10.0 + (i as f32).sqrt() * 9.6;
             let x = angle.cos() * radius;
             let z = angle.sin() * radius;
-            if x.abs() > terrain.half_size() - 4.0 || z.abs() > terrain.half_size() - 4.0 {
+            if x.abs() > terrain.half_size() - 6.0 || z.abs() > terrain.half_size() - 6.0 {
                 continue;
             }
             let y = terrain.sample_height(x, z);
@@ -89,13 +89,16 @@ impl Scene {
             nature.push(NatureObject::new(kind, Vec3::new(x, y, z), yaw, scale));
         }
 
-        // 200 inimigos distribuídos pelo mapa (nível sobe com a distância do spawn)
-        let mut enemies = Vec::with_capacity(200);
-        for i in 0..200 {
+        // 600 inimigos distribuídos pelo mapa (nível sobe com a distância do spawn)
+        let mut enemies = Vec::with_capacity(600);
+        for i in 0..600 {
             let angle = (i as f32) * 2.39996 + 0.7;
-            let radius = 10.0 + (i as f32).sqrt() * 8.5;
+            let radius = 12.0 + (i as f32).sqrt() * 19.2;
             let x = angle.cos() * radius;
             let z = angle.sin() * radius;
+            if x.abs() > terrain.half_size() - 8.0 || z.abs() > terrain.half_size() - 8.0 {
+                continue;
+            }
             let y = terrain.sample_height(x, z);
             let pos = Vec3::new(x, y, z);
             let category = match i % 3 {
@@ -103,7 +106,7 @@ impl Scene {
                 1 => EnemyCategory::Flying,
                 _ => EnemyCategory::Big,
             };
-            let level = (1 + (radius / 18.0) as u32).min(15);
+            let level = (1 + (radius / 26.0) as u32).min(20);
             let aggr = 0.25 + ((i * 31) % 75) as f32 / 100.0;
             enemies.push(EnemyObject::new(
                 category,

@@ -1,4 +1,4 @@
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::game_objects::enemy_object::EnemyObject;
 use crate::game_objects::item_object::ItemObject;
@@ -7,7 +7,7 @@ use crate::game_objects::npc_object::{NPCObject, QuestData};
 use crate::game_objects::terrain_object::TerrainObject;
 use crate::user_interface::{uistyle, UiDrawList, UiInput};
 
-const MAP_GRID_RES: usize = 60;
+const MAP_GRID_RES: usize = 80;
 
 struct StaticMapDot {
     x: f32,
@@ -19,6 +19,11 @@ struct StaticMapDot {
 pub struct Minimap {
     pub is_open: bool,
     pub waypoint: Option<Vec3>,
+    pub map_zoom: f32,
+    pub map_pan: Vec2,
+    dragging: bool,
+    last_mouse: (f32, f32),
+    drag_distance: f32,
     world_size: f32,
     static_cells: Vec<[f32; 4]>,
     static_dots: Vec<StaticMapDot>,
@@ -29,10 +34,35 @@ impl Minimap {
         Self {
             is_open: false,
             waypoint: None,
-            world_size: 300.0,
+            map_zoom: 1.0,
+            map_pan: Vec2::ZERO,
+            dragging: false,
+            last_mouse: (0.0, 0.0),
+            drag_distance: 0.0,
+            world_size: 1000.0,
             static_cells: Vec::new(),
             static_dots: Vec::new(),
         }
+    }
+
+    pub fn handle_zoom(&mut self, scroll: f32) {
+        let factor = if scroll > 0.0 { 1.18 } else { 1.0 / 1.18 };
+        self.map_zoom = (self.map_zoom * factor).clamp(1.0, 10.0);
+        if self.map_zoom <= 1.01 {
+            self.map_zoom = 1.0;
+            self.map_pan = Vec2::ZERO;
+        } else {
+            let max_pan = (self.world_size * 0.5) * (1.0 - 1.0 / self.map_zoom);
+            self.map_pan.x = self.map_pan.x.clamp(-max_pan, max_pan);
+            self.map_pan.y = self.map_pan.y.clamp(-max_pan, max_pan);
+        }
+    }
+
+    pub fn reset_view(&mut self) {
+        self.map_zoom = 1.0;
+        self.map_pan = Vec2::ZERO;
+        self.dragging = false;
+        self.drag_distance = 0.0;
     }
 
     /// Renderiza o snapshot top-down estático (terreno + props) uma única vez no load/edição
@@ -49,7 +79,8 @@ impl Minimap {
                 let wx = -half + (gx as f32 + 0.5) * step;
                 let h = terrain.sample_height(wx, wz);
                 let n = terrain.sample_normal(wx, wz);
-                let shade = (0.65 + n.dot(Vec3::new(0.4, 0.85, 0.3).normalize()) * 0.35).clamp(0.4, 1.1);
+                let shade =
+                    (0.65 + n.dot(Vec3::new(0.4, 0.85, 0.3).normalize()) * 0.35).clamp(0.4, 1.1);
                 let base = if (1.0 - n.y) > 0.28 {
                     [0.36, 0.33, 0.30]
                 } else if h < -1.0 {
@@ -85,12 +116,15 @@ impl Minimap {
         let diff = (enemy_lvl as i32) - (player_lvl as i32);
         if diff >= 0 {
             let t = (diff as f32 / 5.0).clamp(0.0, 1.0);
-            // Laranja -> Vermelho
             [0.95, 0.55 * (1.0 - t) + 0.14 * t, 0.12, 1.0]
         } else {
             let t = ((-diff) as f32 / 5.0).clamp(0.0, 1.0);
-            // Laranja -> Verde
-            [0.95 * (1.0 - t) + 0.20 * t, 0.55 * (1.0 - t) + 0.85 * t, 0.12 * (1.0 - t) + 0.28 * t, 1.0]
+            [
+                0.95 * (1.0 - t) + 0.20 * t,
+                0.55 * (1.0 - t) + 0.85 * t,
+                0.12 * (1.0 - t) + 0.28 * t,
+                1.0,
+            ]
         }
     }
 
@@ -113,18 +147,17 @@ impl Minimap {
         ui.rect_outline(x, y, w, h, 1.5, uistyle::BORDER);
         ui.rect(x + w * 0.5 - 1.0, y, 2.0, h, uistyle::ACCENT);
 
-        // Direção frontal da câmera no plano XZ: (-sin(yaw), -cos(yaw))
         let fwd_angle = (-cam_yaw.sin()).atan2(-cam_yaw.cos());
-        let fov_span = 2.1; // ~120 graus visíveis na barra
+        let fov_span = 2.1;
 
         let dirs = [
-            (std::f32::consts::PI, "N"),     // -Z
+            (std::f32::consts::PI, "N"),
             (-std::f32::consts::FRAC_PI_4 * 3.0, "NO"),
-            (-std::f32::consts::FRAC_PI_2, "O"), // -X
+            (-std::f32::consts::FRAC_PI_2, "O"),
             (-std::f32::consts::FRAC_PI_4, "SO"),
-            (0.0, "S"),                      // +Z
+            (0.0, "S"),
             (std::f32::consts::FRAC_PI_4, "SL"),
-            (std::f32::consts::FRAC_PI_2, "L"),  // +X
+            (std::f32::consts::FRAC_PI_2, "L"),
             (std::f32::consts::FRAC_PI_4 * 3.0, "NL"),
         ];
 
@@ -137,7 +170,6 @@ impl Minimap {
             }
         }
 
-        // Marcador de destino (Waypoint)
         if let Some(wp) = self.waypoint {
             let d = Vec3::new(wp.x - player_pos.x, 0.0, wp.z - player_pos.z);
             let dist = d.length();
@@ -145,10 +177,15 @@ impl Minimap {
             let delta = wrap_angle(ang - fwd_angle).clamp(-fov_span * 0.48, fov_span * 0.48);
             let sx = x + w * 0.5 + (delta / (fov_span * 0.5)) * (w * 0.46);
             ui.rect(sx - 4.0, y + 4.0, 8.0, 8.0, [0.25, 0.78, 1.0, 1.0]);
-            ui.text_centered(sx, y + 16.0, 1.3, [0.55, 0.90, 1.0, 1.0], &format!("{:.0}m", dist));
+            ui.text_centered(
+                sx,
+                y + 16.0,
+                1.3,
+                [0.55, 0.90, 1.0, 1.0],
+                &format!("{:.0}m", dist),
+            );
         }
 
-        // Marcador de Quest ativa
         if let Some(q) = quest {
             let target_pos = if q.is_completed() {
                 npcs.get(q.npc_index).map(|n| n.pos)
@@ -161,7 +198,11 @@ impl Minimap {
                 let ang = d.x.atan2(d.z);
                 let delta = wrap_angle(ang - fwd_angle).clamp(-fov_span * 0.48, fov_span * 0.48);
                 let sx = x + w * 0.5 + (delta / (fov_span * 0.5)) * (w * 0.46);
-                let col = if q.is_completed() { uistyle::ACCENT } else { uistyle::DANGER };
+                let col = if q.is_completed() {
+                    uistyle::ACCENT
+                } else {
+                    uistyle::DANGER
+                };
                 ui.rect(sx - 5.0, y + 3.0, 10.0, 10.0, col);
                 ui.text_centered(sx, y + 16.0, 1.3, col, &format!("{:.0}m", dist));
             }
@@ -229,12 +270,11 @@ impl Minimap {
             }
         }
 
-        // X azul do player no centro
         ui.text_centered(cx, cy - 5.0, 1.5, [0.30, 0.72, 1.0, 1.0], "X");
         ui.text_centered(cx, y + 4.0, 1.3, uistyle::ACCENT, "N");
     }
 
-    /// Mapa completo (tecla M) com cache estático, tooltips e marcador clicável
+    /// Mapa completo (tecla M) com zoom (scroll), pan (arrastar com mouse), tooltips e marcador
     pub fn draw_full_map(
         &mut self,
         ui: &mut UiDrawList,
@@ -249,7 +289,9 @@ impl Minimap {
     ) {
         ui.rect(0.0, 0.0, screen_w, screen_h, uistyle::OVERLAY_DIM);
 
-        let map_size = (screen_h - 110.0).min(screen_w - 120.0).clamp(320.0, 620.0);
+        let map_size = (screen_h - 110.0)
+            .min(screen_w - 120.0)
+            .clamp(320.0, 620.0);
         let pad = 28.0;
         let panel_w = map_size + pad * 2.0;
         let panel_h = map_size + 78.0;
@@ -260,45 +302,135 @@ impl Minimap {
         ui.text_centered(
             screen_w * 0.5,
             py + 12.0,
-            2.4,
+            2.3,
             uistyle::ACCENT,
             "MAPA DO MUNDO (M)",
         );
 
         let mx = px + pad;
         let my = py + 44.0;
-        let half = self.world_size * 0.5;
 
-        // Terreno pré-renderizado (células estáticas)
-        if self.static_cells.len() == MAP_GRID_RES * MAP_GRID_RES {
-            let cell_px = map_size / MAP_GRID_RES as f32;
-            for gz in 0..MAP_GRID_RES {
-                for gx in 0..MAP_GRID_RES {
-                    let col = self.static_cells[gz * MAP_GRID_RES + gx];
-                    ui.rect(
-                        mx + gx as f32 * cell_px,
-                        my + gz as f32 * cell_px,
-                        cell_px + 0.5,
-                        cell_px + 0.5,
-                        col,
-                    );
-                }
-            }
-        } else {
-            ui.rect(mx, my, map_size, map_size, [0.16, 0.30, 0.16, 1.0]);
+        let (reset_clicked, _) = ui.compact_button(
+            mx + map_size - 92.0,
+            py + 10.0,
+            92.0,
+            24.0,
+            "Reset Zoom",
+            false,
+            input,
+        );
+        if reset_clicked {
+            self.reset_view();
         }
 
-        let world_to_map = |wx: f32, wz: f32| -> (f32, f32) {
-            let nx = ((wx + half) / self.world_size).clamp(0.0, 1.0);
-            let nz = ((wz + half) / self.world_size).clamp(0.0, 1.0);
-            (mx + nx * map_size, my + nz * map_size)
+        let inside_map = input.mouse_x >= mx
+            && input.mouse_x <= mx + map_size
+            && input.mouse_y >= my
+            && input.mouse_y <= my + map_size;
+
+        let view_size = self.world_size / self.map_zoom;
+        let view_half = view_size * 0.5;
+        let max_pan = (self.world_size * 0.5 - view_half).max(0.0);
+
+        // Pan com mouse (arrastando com botão esquerdo ou direito dentro do mapa)
+        let any_held = input.left_held || input.right_held;
+        if any_held && (self.dragging || inside_map) {
+            if !self.dragging {
+                self.dragging = true;
+                self.last_mouse = (input.mouse_x, input.mouse_y);
+                self.drag_distance = 0.0;
+            } else {
+                let dx_px = input.mouse_x - self.last_mouse.0;
+                let dy_px = input.mouse_y - self.last_mouse.1;
+                self.last_mouse = (input.mouse_x, input.mouse_y);
+                self.drag_distance += (dx_px * dx_px + dy_px * dy_px).sqrt();
+
+                self.map_pan.x = (self.map_pan.x - (dx_px / map_size) * view_size)
+                    .clamp(-max_pan, max_pan);
+                self.map_pan.y = (self.map_pan.y - (dy_px / map_size) * view_size)
+                    .clamp(-max_pan, max_pan);
+            }
+        } else {
+            if self.dragging && !input.left_held && self.drag_distance < 6.0 && inside_map {
+                let click_wx =
+                    self.map_pan.x + ((input.mouse_x - mx) / map_size - 0.5) * view_size;
+                let click_wz =
+                    self.map_pan.y + ((input.mouse_y - my) / map_size - 0.5) * view_size;
+                if let Some(wp) = self.waypoint {
+                    let wpx = mx + ((wp.x - self.map_pan.x) / view_size + 0.5) * map_size;
+                    let wpy = my + ((wp.z - self.map_pan.y) / view_size + 0.5) * map_size;
+                    if (input.mouse_x - wpx).abs() <= 12.0 && (input.mouse_y - wpy).abs() <= 12.0 {
+                        self.waypoint = None;
+                    } else {
+                        self.waypoint = Some(Vec3::new(click_wx, 0.0, click_wz));
+                    }
+                } else {
+                    self.waypoint = Some(Vec3::new(click_wx, 0.0, click_wz));
+                }
+            }
+            self.dragging = false;
+        }
+
+        let min_wx = self.map_pan.x - view_half;
+        let max_wx = self.map_pan.x + view_half;
+        let min_wz = self.map_pan.y - view_half;
+        let max_wz = self.map_pan.y + view_half;
+
+        // Fundo do terreno pré-renderizado (recortado na janela de zoom/pan)
+        ui.rect(mx, my, map_size, map_size, [0.12, 0.22, 0.12, 1.0]);
+        if self.static_cells.len() == MAP_GRID_RES * MAP_GRID_RES {
+            let half = self.world_size * 0.5;
+            let cell_world = self.world_size / MAP_GRID_RES as f32;
+            let gx_min = (((min_wx + half) / cell_world).floor() as isize).max(0) as usize;
+            let gx_max = (((max_wx + half) / cell_world).ceil() as isize)
+                .min(MAP_GRID_RES as isize) as usize;
+            let gz_min = (((min_wz + half) / cell_world).floor() as isize).max(0) as usize;
+            let gz_max = (((max_wz + half) / cell_world).ceil() as isize)
+                .min(MAP_GRID_RES as isize) as usize;
+
+            for gz in gz_min..gz_max {
+                let wz0 = -half + gz as f32 * cell_world;
+                let wz1 = wz0 + cell_world;
+                let y0 = my + ((wz0.max(min_wz) - min_wz) / view_size) * map_size;
+                let y1 = my + ((wz1.min(max_wz) - min_wz) / view_size) * map_size;
+                let ch = (y1 - y0).max(0.0);
+                if ch <= 0.1 {
+                    continue;
+                }
+                for gx in gx_min..gx_max {
+                    let wx0 = -half + gx as f32 * cell_world;
+                    let wx1 = wx0 + cell_world;
+                    let x0 = mx + ((wx0.max(min_wx) - min_wx) / view_size) * map_size;
+                    let x1 = mx + ((wx1.min(max_wx) - min_wx) / view_size) * map_size;
+                    let cw = (x1 - x0).max(0.0);
+                    if cw <= 0.1 {
+                        continue;
+                    }
+                    let col = self.static_cells[gz * MAP_GRID_RES + gx];
+                    ui.rect(x0, y0, cw + 0.5, ch + 0.5, col);
+                }
+            }
+        }
+
+        let world_to_map_clipped = |wx: f32, wz: f32| -> Option<(f32, f32)> {
+            if wx < min_wx || wx > max_wx || wz < min_wz || wz > max_wz {
+                return None;
+            }
+            let sx = mx + ((wx - min_wx) / view_size) * map_size;
+            let sy = my + ((wz - min_wz) / view_size) * map_size;
+            Some((sx, sy))
         };
 
         // Props estáticos
         for dot in &self.static_dots {
-            let (dx, dy) = world_to_map(dot.x, dot.z);
-            let sz = if dot.is_tree { 3.0 } else { 2.0 };
-            ui.rect(dx - sz * 0.5, dy - sz * 0.5, sz, sz, dot.color);
+            if let Some((dx, dy)) = world_to_map_clipped(dot.x, dot.z) {
+                let sz = if dot.is_tree {
+                    (2.2 * self.map_zoom.sqrt()).min(5.0)
+                } else {
+                    (1.6 * self.map_zoom.sqrt()).min(3.5)
+                };
+                ui.rect(dx - sz * 0.5, dy - sz * 0.5, sz, sz, dot.color);
+            }
         }
 
         ui.rect_outline(mx, my, map_size, map_size, 2.0, uistyle::BORDER);
@@ -312,73 +444,54 @@ impl Minimap {
         let mut tooltip: Option<String> = None;
         let hover_r = 7.0;
 
-        // Itens (pontos azuis)
         for it in items {
-            let (ix, iy) = world_to_map(it.pos.x, it.pos.z);
-            ui.rect(ix - 3.0, iy - 3.0, 6.0, 6.0, [0.25, 0.65, 1.0, 1.0]);
-            if (input.mouse_x - ix).abs() <= hover_r && (input.mouse_y - iy).abs() <= hover_r {
-                tooltip = Some("Item ?".to_string());
+            if let Some((ix, iy)) = world_to_map_clipped(it.pos.x, it.pos.z) {
+                ui.rect(ix - 3.0, iy - 3.0, 6.0, 6.0, [0.25, 0.65, 1.0, 1.0]);
+                if (input.mouse_x - ix).abs() <= hover_r && (input.mouse_y - iy).abs() <= hover_r {
+                    tooltip = Some("Item ?".to_string());
+                }
             }
         }
 
-        // Inimigos (cor relativa ao nível)
         for enemy in enemies {
             if !enemy.is_alive() {
                 continue;
             }
-            let (ex, ey) = world_to_map(enemy.pos.x, enemy.pos.z);
-            let col = Self::enemy_relative_color(enemy.level, player_level);
-            ui.rect(ex - 2.5, ey - 2.5, 5.0, 5.0, col);
-            if (input.mouse_x - ex).abs() <= hover_r && (input.mouse_y - ey).abs() <= hover_r {
-                tooltip = Some(format!("{} Lv.{}", enemy.name, enemy.level));
-            }
-        }
-
-        // NPCs (pontos dourados)
-        for npc in npcs {
-            let (nx, ny) = world_to_map(npc.pos.x, npc.pos.z);
-            ui.rect(nx - 4.0, ny - 4.0, 8.0, 8.0, uistyle::ACCENT);
-            ui.rect_outline(nx - 4.0, ny - 4.0, 8.0, 8.0, 1.0, [0.1, 0.1, 0.1, 1.0]);
-            if (input.mouse_x - nx).abs() <= hover_r + 2.0 && (input.mouse_y - ny).abs() <= hover_r + 2.0 {
-                tooltip = Some(format!("NPC: {}", npc.name));
-            }
-        }
-
-        // Marcador de destino
-        if let Some(wp) = self.waypoint {
-            let (wx, wy) = world_to_map(wp.x, wp.z);
-            ui.rect(wx - 5.0, wy - 5.0, 10.0, 10.0, [0.30, 0.92, 1.0, 1.0]);
-            ui.rect_outline(wx - 5.0, wy - 5.0, 10.0, 10.0, 1.5, uistyle::TEXT);
-        }
-
-        // Player (X azul)
-        let (plx, ply) = world_to_map(player_pos.x, player_pos.z);
-        ui.text_centered(plx, ply - 6.0, 2.0, [0.25, 0.72, 1.0, 1.0], "X");
-        if (input.mouse_x - plx).abs() <= 9.0 && (input.mouse_y - ply).abs() <= 9.0 {
-            tooltip = Some("Player".to_string());
-        }
-
-        // Clique esquerdo para criar/remover marcador
-        let inside_map = input.mouse_x >= mx
-            && input.mouse_x <= mx + map_size
-            && input.mouse_y >= my
-            && input.mouse_y <= my + map_size;
-        if inside_map && input.clicked {
-            let click_wx = ((input.mouse_x - mx) / map_size) * self.world_size - half;
-            let click_wz = ((input.mouse_y - my) / map_size) * self.world_size - half;
-            if let Some(wp) = self.waypoint {
-                let (wpx, wpy) = world_to_map(wp.x, wp.z);
-                if (input.mouse_x - wpx).abs() <= 12.0 && (input.mouse_y - wpy).abs() <= 12.0 {
-                    self.waypoint = None;
-                } else {
-                    self.waypoint = Some(Vec3::new(click_wx, 0.0, click_wz));
+            if let Some((ex, ey)) = world_to_map_clipped(enemy.pos.x, enemy.pos.z) {
+                let col = Self::enemy_relative_color(enemy.level, player_level);
+                ui.rect(ex - 2.5, ey - 2.5, 5.0, 5.0, col);
+                if (input.mouse_x - ex).abs() <= hover_r && (input.mouse_y - ey).abs() <= hover_r {
+                    tooltip = Some(format!("{} Lv.{}", enemy.name, enemy.level));
                 }
-            } else {
-                self.waypoint = Some(Vec3::new(click_wx, 0.0, click_wz));
             }
         }
 
-        // Tooltip
+        for npc in npcs {
+            if let Some((nx, ny)) = world_to_map_clipped(npc.pos.x, npc.pos.z) {
+                ui.rect(nx - 4.0, ny - 4.0, 8.0, 8.0, uistyle::ACCENT);
+                ui.rect_outline(nx - 4.0, ny - 4.0, 8.0, 8.0, 1.0, [0.1, 0.1, 0.1, 1.0]);
+                if (input.mouse_x - nx).abs() <= hover_r + 2.0
+                    && (input.mouse_y - ny).abs() <= hover_r + 2.0
+                {
+                    tooltip = Some(format!("NPC: {}", npc.name));
+                }
+            }
+        }
+
+        if let Some(wp) = self.waypoint {
+            if let Some((wx, wy)) = world_to_map_clipped(wp.x, wp.z) {
+                ui.rect(wx - 5.0, wy - 5.0, 10.0, 10.0, [0.30, 0.92, 1.0, 1.0]);
+                ui.rect_outline(wx - 5.0, wy - 5.0, 10.0, 10.0, 1.5, uistyle::TEXT);
+            }
+        }
+
+        if let Some((plx, ply)) = world_to_map_clipped(player_pos.x, player_pos.z) {
+            ui.text_centered(plx, ply - 6.0, 2.0, [0.25, 0.72, 1.0, 1.0], "X");
+            if (input.mouse_x - plx).abs() <= 9.0 && (input.mouse_y - ply).abs() <= 9.0 {
+                tooltip = Some("Player".to_string());
+            }
+        }
+
         if let Some(tip) = tooltip {
             let tw = (tip.len() as f32 * 9.5 + 18.0).max(90.0);
             let tx = (input.mouse_x + 14.0).min(screen_w - tw - 10.0);
@@ -391,9 +504,12 @@ impl Minimap {
         ui.text_centered(
             screen_w * 0.5,
             my + map_size + 10.0,
-            1.6,
+            1.5,
             uistyle::MUTED_TEXT,
-            "Clique no mapa para marcar/remover destino  |  Passe o mouse nos pontos",
+            &format!(
+                "Zoom: {:.1}x (Scroll) | Arraste: Navegar | Clique: Marcador | Area: {:.0}x{:.0}m",
+                self.map_zoom, self.world_size, self.world_size
+            ),
         );
     }
 }

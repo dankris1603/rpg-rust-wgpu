@@ -883,6 +883,7 @@ impl App {
             clicked: self.mouse_clicked,
             right_clicked: self.right_mouse_clicked,
             left_held: self.left_mouse_held,
+            right_held: self.right_mouse_held,
         };
         self.mouse_clicked = false;
         self.right_mouse_clicked = false;
@@ -1142,7 +1143,9 @@ impl ApplicationHandler for App {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) * 0.05,
                     };
-                    if self.level_editor.active {
+                    if self.minimap.is_open {
+                        self.minimap.handle_zoom(scroll);
+                    } else if self.level_editor.active {
                         if self.level_editor.tool == EditorTool::Terrain {
                             self.level_editor.brush_radius =
                                 (self.level_editor.brush_radius + scroll * 1.5).clamp(2.0, 40.0);

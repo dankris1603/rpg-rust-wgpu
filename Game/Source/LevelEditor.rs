@@ -90,10 +90,10 @@ impl LevelEditor {
             proc_erosion: 8000.0,
             selected_prop: NatureKind::PineTree,
             prop_scale: 1.0,
-            tree_distribute_count: 400.0,
+            tree_distribute_count: 2500.0,
             selected_enemy: EnemyCategory::Blob,
             enemy_level: 1.0,
-            mob_distribute_count: 500.0,
+            mob_distribute_count: 600.0,
             selected_item: ItemType::Potion,
             selected_npc: NpcKind::Lyra,
             hover_hit: None,
@@ -690,15 +690,18 @@ impl LevelEditor {
                 ui.rect(cx, cy, cw, 1.5, uistyle::BORDER);
                 cy += 8.0;
 
+                let map_area = scene.terrain.world_size * scene.terrain.world_size;
+                let max_trees = (map_area / 80.0).clamp(500.0, 12500.0);
+                self.tree_distribute_count = self.tree_distribute_count.clamp(20.0, max_trees);
                 let tree_qtd = self.tree_distribute_count.round() as u32;
                 ui.slider_f32(
                     cx,
                     cy,
                     cw,
-                    &format!("Qtd Arvores: {}", tree_qtd),
+                    &format!("Qtd Arvores: {} (max {:.0})", tree_qtd, max_trees),
                     &mut self.tree_distribute_count,
                     20.0,
-                    2000.0,
+                    max_trees,
                     input,
                 );
                 cy += 36.0;
@@ -795,15 +798,18 @@ impl LevelEditor {
                 }
                 cy += 36.0;
 
+                let map_area = scene.terrain.world_size * scene.terrain.world_size;
+                let max_mobs = (map_area / 200.0).clamp(200.0, 5000.0);
+                self.mob_distribute_count = self.mob_distribute_count.clamp(50.0, max_mobs);
                 let mob_qtd = self.mob_distribute_count.round() as u32;
                 ui.slider_f32(
                     cx,
                     cy,
                     cw,
-                    &format!("Qtd Mobs: {}", mob_qtd),
+                    &format!("Qtd Mobs: {} (max {:.0})", mob_qtd, max_mobs),
                     &mut self.mob_distribute_count,
                     50.0,
-                    1000.0,
+                    max_mobs,
                     input,
                 );
                 cy += 38.0;
@@ -1058,17 +1064,20 @@ impl LevelEditor {
                 &format!("Raio Cam: {:.0}m", ctx.spawn_radius),
                 &mut ctx.spawn_radius,
                 5.0,
-                60.0,
+                120.0,
                 input,
             );
+            let area_circle = std::f32::consts::PI * ctx.spawn_radius * ctx.spawn_radius;
+            let max_in_radius = (area_circle / 18.0).clamp(10.0, 500.0);
+            ctx.spawn_count = ctx.spawn_count.clamp(1.0, max_in_radius);
             ui.slider_f32(
                 mx + 10.0,
                 my + 98.0,
                 cw_ctx - 20.0,
-                &format!("Qtd: {:.0}", ctx.spawn_count),
+                &format!("Qtd: {:.0}/{:.0}", ctx.spawn_count, max_in_radius),
                 &mut ctx.spawn_count,
                 1.0,
-                50.0,
+                max_in_radius,
                 input,
             );
 
@@ -1209,7 +1218,7 @@ impl LevelEditor {
 
             for _ in 0..spawns_here {
                 let a = self.next_rand() * std::f32::consts::TAU;
-                let r = self.next_rand().sqrt() * 8.5;
+                let r = self.next_rand().sqrt() * 20.0;
                 let x = (cx + a.cos() * r).clamp(-half, half);
                 let z = (cz + a.sin() * r).clamp(-half, half);
                 let y = scene.terrain.sample_height(x, z);

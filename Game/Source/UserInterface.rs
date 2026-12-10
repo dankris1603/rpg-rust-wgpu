@@ -59,6 +59,7 @@ pub struct UiInput {
     pub clicked: bool,
     pub right_clicked: bool,
     pub left_held: bool,
+    pub right_held: bool,
 }
 
 pub struct UiDrawList {

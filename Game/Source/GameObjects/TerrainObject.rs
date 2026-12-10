@@ -3,8 +3,8 @@ use glam::Vec3;
 use crate::renderer::{InstanceRaw, Vertex};
 use super::game_object::{Aabb, GameObject};
 
-pub const TERRAIN_GRID_SIZE: usize = 129;
-pub const TERRAIN_WORLD_SIZE: f32 = 300.0;
+pub const TERRAIN_GRID_SIZE: usize = 257;
+pub const TERRAIN_WORLD_SIZE: f32 = 1000.0;
 
 pub struct TerrainObject {
     pub grid_size: usize,
@@ -123,7 +123,7 @@ impl TerrainObject {
             return None;
         }
 
-        let max_dist = 420.0;
+        let max_dist = 900.0;
         let step = 1.25;
         let mut prev_t = 0.0;
         let mut prev_diff = origin.y - self.sample_height(origin.x, origin.z);

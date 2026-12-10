@@ -497,7 +497,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let max_instances = 16384;
+        let max_instances = 65536;
         let instance_buf_size = (max_instances * std::mem::size_of::<InstanceRaw>()) as u64;
 
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -659,8 +659,8 @@ impl Renderer {
             cache: None,
         });
 
-        let ui_max_vertices = 16384;
-        let ui_max_indices = 24576;
+        let ui_max_vertices = 65536;
+        let ui_max_indices = 98304;
         let ui_vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("UI Vertex Buffer"),
             size: (ui_max_vertices * std::mem::size_of::<UiVertex>()) as u64,

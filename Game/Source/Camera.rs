@@ -21,7 +21,7 @@ impl ThirdPersonCamera {
             aspect,
             fov_y_radians: 60.0_f32.to_radians(),
             z_near: 0.1,
-            z_far: 500.0,
+            z_far: 800.0,
         }
     }
 
