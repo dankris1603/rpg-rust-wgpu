@@ -44,8 +44,8 @@ impl ThirdPersonCamera {
         Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin()).normalize_or_zero()
     }
 
-    /// Calcula posição da câmera em 3ª pessoa com colisão simples contra o terreno (y = 0)
-    pub fn eye_position(&self, target: Vec3) -> Vec3 {
+    /// Calcula posição da câmera em 3ª pessoa com colisão simples contra o terreno
+    pub fn eye_position(&self, target: Vec3, ground_at_eye: f32) -> Vec3 {
         let cos_pitch = self.pitch.cos();
         let offset = Vec3::new(
             self.yaw.sin() * cos_pitch,
@@ -54,14 +54,17 @@ impl ThirdPersonCamera {
         ) * self.distance;
 
         let mut eye = target + offset;
-        if eye.y < 0.35 {
-            eye.y = 0.35;
+        let min_y = ground_at_eye + 0.35;
+        if eye.y < min_y {
+            eye.y = min_y;
         }
         eye
     }
 
-    pub fn view_proj_matrix(&self, target: Vec3) -> (Mat4, Vec3) {
-        let eye = self.eye_position(target);
+    pub fn view_proj_matrix(&self, target: Vec3, ground_sample: impl Fn(f32, f32) -> f32) -> (Mat4, Vec3) {
+        let approx_eye = self.eye_position(target, 0.0);
+        let ground_y = ground_sample(approx_eye.x, approx_eye.z);
+        let eye = self.eye_position(target, ground_y);
         let view = Mat4::look_at_rh(eye, target, Vec3::Y);
         let proj = Mat4::perspective_rh(self.fov_y_radians, self.aspect, self.z_near, self.z_far);
         (proj * view, eye)

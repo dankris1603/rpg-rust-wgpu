@@ -4,6 +4,8 @@ use crate::character_asset::{AnimState, CharacterAnimator, CharacterAsset};
 use crate::item::{Inventory, ItemType};
 use crate::renderer::{InstanceRaw, SkinnedDrawCall};
 use super::game_object::{Aabb, GameObject};
+use super::nature_object::NatureObject;
+use super::terrain_object::TerrainObject;
 
 pub struct PlayerObject {
     pub pos: Vec3,
@@ -66,9 +68,10 @@ impl PlayerObject {
         self.hp <= 0.0
     }
 
-    pub fn respawn(&mut self) {
-        self.pos = Vec3::ZERO;
+    pub fn respawn(&mut self, ground_y: f32) {
+        self.pos = Vec3::new(0.0, ground_y, 0.0);
         self.vel_y = 0.0;
+        self.on_ground = true;
         self.hp = self.max_hp;
         self.attack_timer = 0.0;
         self.attack_hit_pending = false;
@@ -154,6 +157,8 @@ impl PlayerObject {
         sprint: bool,
         jump: bool,
         character: &CharacterAsset,
+        terrain: &TerrainObject,
+        nature: &[NatureObject],
     ) {
         if self.attack_timer > 0.0 {
             self.attack_timer = (self.attack_timer - dt).max(0.0);
@@ -164,9 +169,39 @@ impl PlayerObject {
 
         if moving {
             let dir = move_dir.normalize();
-            self.pos += dir * speed * dt;
+            self.pos.x += dir.x * speed * dt;
+            self.pos.z += dir.z * speed * dt;
             self.yaw = dir.x.atan2(dir.z);
         }
+
+        // Limite do mundo
+        let half = terrain.half_size() - 1.5;
+        self.pos.x = self.pos.x.clamp(-half, half);
+        self.pos.z = self.pos.z.clamp(-half, half);
+
+        // Colisão cilíndrica contra árvores (Milestone 07)
+        let player_radius = 0.42;
+        for obj in nature {
+            if !obj.has_collision() {
+                continue;
+            }
+            let min_dist = player_radius + obj.collision_radius();
+            let dx = self.pos.x - obj.position.x;
+            let dz = self.pos.z - obj.position.z;
+            let dist_sq = dx * dx + dz * dz;
+            if dist_sq < min_dist * min_dist {
+                let dist = dist_sq.sqrt();
+                if dist > 0.0001 {
+                    let push = (min_dist - dist) / dist;
+                    self.pos.x += dx * push;
+                    self.pos.z += dz * push;
+                } else {
+                    self.pos.x += min_dist;
+                }
+            }
+        }
+
+        let ground_y = terrain.sample_height(self.pos.x, self.pos.z);
 
         if jump && self.on_ground {
             self.vel_y = 8.5;
@@ -175,8 +210,8 @@ impl PlayerObject {
 
         self.vel_y -= 22.0 * dt;
         self.pos.y += self.vel_y * dt;
-        if self.pos.y <= 0.0 {
-            self.pos.y = 0.0;
+        if self.pos.y <= ground_y {
+            self.pos.y = ground_y;
             self.vel_y = 0.0;
             self.on_ground = true;
         }

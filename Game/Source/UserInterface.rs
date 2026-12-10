@@ -57,6 +57,8 @@ pub struct UiInput {
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub clicked: bool,
+    pub right_clicked: bool,
+    pub left_held: bool,
 }
 
 pub struct UiDrawList {
@@ -171,6 +173,89 @@ impl UiDrawList {
         self.text_centered(x + w * 0.5, text_y, scale, text_color, label);
 
         hovered && input.clicked
+    }
+
+    pub fn compact_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        label: &str,
+        selected: bool,
+        input: &UiInput,
+    ) -> (bool, bool) {
+        let hovered = input.mouse_x >= x
+            && input.mouse_x <= x + w
+            && input.mouse_y >= y
+            && input.mouse_y <= y + h;
+
+        let bg = if selected {
+            [0.24, 0.22, 0.14, 0.98]
+        } else if hovered {
+            uistyle::BUTTON_HOVER
+        } else {
+            uistyle::BUTTON_BG
+        };
+        let border = if selected || hovered {
+            uistyle::ACCENT
+        } else {
+            uistyle::BORDER
+        };
+
+        self.rect(x, y, w, h, bg);
+        self.rect_outline(x, y, w, h, 1.5, border);
+
+        let scale = 1.65;
+        let text_y = y + (h - 7.0 * scale) * 0.5;
+        let text_color = if selected || hovered {
+            uistyle::ACCENT
+        } else {
+            uistyle::TEXT
+        };
+        self.text_centered(x + w * 0.5, text_y, scale, text_color, label);
+
+        (hovered && input.clicked, hovered && input.right_clicked)
+    }
+
+    pub fn slider_f32(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        label: &str,
+        value: &mut f32,
+        min: f32,
+        max: f32,
+        input: &UiInput,
+    ) -> bool {
+        self.text(x, y, 1.5, uistyle::MUTED_TEXT, label);
+        let bar_y = y + 15.0;
+        let bar_h = 14.0;
+        let hovered = input.mouse_x >= x
+            && input.mouse_x <= x + w
+            && input.mouse_y >= bar_y - 3.0
+            && input.mouse_y <= bar_y + bar_h + 3.0;
+
+        let mut changed = false;
+        if hovered && (input.clicked || input.left_held) {
+            let t = ((input.mouse_x - x) / w.max(1.0)).clamp(0.0, 1.0);
+            *value = min + (max - min) * t;
+            changed = true;
+        }
+
+        let ratio = ((*value - min) / (max - min).max(0.0001)).clamp(0.0, 1.0);
+        self.rect(x, bar_y, w, bar_h, [0.12, 0.13, 0.18, 1.0]);
+        self.rect(x, bar_y, w * ratio, bar_h, uistyle::ACCENT);
+        self.rect_outline(
+            x,
+            bar_y,
+            w,
+            bar_h,
+            1.2,
+            if hovered { uistyle::ACCENT } else { uistyle::BORDER },
+        );
+        changed
     }
 }
 

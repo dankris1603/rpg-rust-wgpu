@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::character_asset::{CharacterAsset, SkinnedVertex, MAX_BONES};
+use crate::game_objects::terrain_object::{TerrainObject, TERRAIN_GRID_SIZE};
 use crate::game_settings::ShadowQuality;
 use crate::system_info::GpuInfo;
 use crate::user_interface::{build_font_atlas, UiDrawList, UiVertex};
@@ -193,6 +194,11 @@ pub struct Renderer {
     cube_vb: wgpu::Buffer,
     cube_ib: wgpu::Buffer,
     cube_index_count: u32,
+    terrain_vb: wgpu::Buffer,
+    terrain_ib: wgpu::Buffer,
+    terrain_index_count: u32,
+    terrain_instance_buffer: wgpu::Buffer,
+    terrain_version: u64,
     instance_buffer: wgpu::Buffer,
     max_instances: usize,
 }
@@ -490,7 +496,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let max_instances = 8192;
+        let max_instances = 16384;
         let instance_buf_size = (max_instances * std::mem::size_of::<InstanceRaw>()) as u64;
 
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -804,6 +810,29 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
+        let terrain_vert_count = TERRAIN_GRID_SIZE * TERRAIN_GRID_SIZE;
+        let terrain_index_count = ((TERRAIN_GRID_SIZE - 1) * (TERRAIN_GRID_SIZE - 1) * 6) as u32;
+        let terrain_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Terrain Vertex Buffer"),
+            size: (terrain_vert_count * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let terrain_ib = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Terrain Index Buffer"),
+            size: (terrain_index_count as usize * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let terrain_instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Terrain Instance Buffer"),
+            contents: bytemuck::cast_slice(&[InstanceRaw::from_matrix(
+                Mat4::IDENTITY,
+                [1.0, 1.0, 1.0, 1.0],
+            )]),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         Self {
             surface,
             device,
@@ -843,6 +872,11 @@ impl Renderer {
             cube_vb,
             cube_ib,
             cube_index_count: indices.len() as u32,
+            terrain_vb,
+            terrain_ib,
+            terrain_index_count,
+            terrain_instance_buffer,
+            terrain_version: 0,
             instance_buffer,
             max_instances,
         }
@@ -959,6 +993,19 @@ impl Renderer {
             view_formats: &[],
         });
         texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    pub fn sync_terrain(&mut self, terrain: &mut TerrainObject) {
+        if terrain.dirty || terrain.version != self.terrain_version {
+            let (verts, inds) = terrain.build_mesh();
+            self.queue
+                .write_buffer(&self.terrain_vb, 0, bytemuck::cast_slice(&verts));
+            self.queue
+                .write_buffer(&self.terrain_ib, 0, bytemuck::cast_slice(&inds));
+            self.terrain_index_count = inds.len() as u32;
+            self.terrain_version = terrain.version;
+            terrain.dirty = false;
+        }
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -1113,6 +1160,15 @@ impl Renderer {
                 shadow_pass.draw_indexed(0..self.cube_index_count, 0, 0..cascade_counts[c] as u32);
             }
 
+            if self.terrain_version > 0 {
+                shadow_pass.set_pipeline(&self.shadow_pipeline);
+                shadow_pass.set_bind_group(0, &self.shadow_bind_groups[c], &[]);
+                shadow_pass.set_vertex_buffer(0, self.terrain_vb.slice(..));
+                shadow_pass.set_vertex_buffer(1, self.terrain_instance_buffer.slice(..));
+                shadow_pass.set_index_buffer(self.terrain_ib.slice(..), wgpu::IndexFormat::Uint32);
+                shadow_pass.draw_indexed(0..self.terrain_index_count, 0, 0..1);
+            }
+
             if c < 2 && skinned_draw.is_some() {
                 shadow_pass.set_pipeline(&self.skinned_shadow_pipeline);
                 shadow_pass.set_bind_group(0, &self.shadow_bind_groups[c], &[]);
@@ -1151,6 +1207,15 @@ impl Renderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
+
+            if self.terrain_version > 0 {
+                pass.set_pipeline(&self.world_pipeline);
+                pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.terrain_vb.slice(..));
+                pass.set_vertex_buffer(1, self.terrain_instance_buffer.slice(..));
+                pass.set_index_buffer(self.terrain_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.terrain_index_count, 0, 0..1);
+            }
 
             if count > 0 {
                 pass.set_pipeline(&self.world_pipeline);

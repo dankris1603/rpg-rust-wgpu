@@ -25,6 +25,10 @@ env_logger = "0.11.12"
 # qoi = "0.4"
 # rayon = "1.10"
 
+[features]
+default = []
+dev-tools = []
+
 [profile.dev-opt]
 inherits = "dev"
 opt-level = 2

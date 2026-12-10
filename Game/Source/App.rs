@@ -13,6 +13,7 @@ use crate::camera::ThirdPersonCamera;
 use crate::character_asset::CharacterAsset;
 use crate::game_settings::{GameSettings, ShadowQuality};
 use crate::item::INVENTORY_SLOTS;
+use crate::level_editor::{EditorTool, LevelEditor};
 use crate::main_menu_scene::MainMenuScene;
 use crate::menu_action::MenuAction;
 use crate::renderer::{InstanceRaw, Renderer};
@@ -38,12 +39,16 @@ pub struct App {
     settings_menu: SettingsMenu,
     paused: bool,
     inventory_open: bool,
+    level_editor: LevelEditor,
 
     keys: HashSet<KeyCode>,
     left_mouse_held: bool,
+    right_mouse_held: bool,
     mouse_captured: bool,
     mouse_pos: (f32, f32),
     mouse_clicked: bool,
+    right_mouse_clicked: bool,
+    left_mouse_clicked_editor: bool,
 
     last_frame: Instant,
     fps_timer: f32,
@@ -71,11 +76,15 @@ impl App {
             settings_menu: SettingsMenu::new(),
             paused: false,
             inventory_open: false,
+            level_editor: LevelEditor::new(),
             keys: HashSet::new(),
             left_mouse_held: false,
+            right_mouse_held: false,
             mouse_captured: false,
             mouse_pos: (0.0, 0.0),
             mouse_clicked: false,
+            right_mouse_clicked: false,
+            left_mouse_clicked_editor: false,
             last_frame: Instant::now(),
             fps_timer: 0.0,
             fps_frames: 0,
@@ -556,7 +565,65 @@ impl App {
                 self.main_menu.update(dt, &self.character_asset);
             }
             ActiveScene::Gameplay => {
-                if !self.paused {
+                if self.level_editor.active {
+                    let mut fwd = 0.0;
+                    let mut right = 0.0;
+                    let mut up = 0.0;
+                    if self.keys.contains(&KeyCode::KeyW) {
+                        fwd += 1.0;
+                    }
+                    if self.keys.contains(&KeyCode::KeyS) {
+                        fwd -= 1.0;
+                    }
+                    if self.keys.contains(&KeyCode::KeyD) {
+                        right += 1.0;
+                    }
+                    if self.keys.contains(&KeyCode::KeyA) {
+                        right -= 1.0;
+                    }
+                    if self.keys.contains(&KeyCode::KeyE) || self.keys.contains(&KeyCode::Space) {
+                        up += 1.0;
+                    }
+                    if self.keys.contains(&KeyCode::KeyQ) {
+                        up -= 1.0;
+                    }
+                    let fast = self.keys.contains(&KeyCode::ShiftLeft);
+                    self.level_editor.update_free_cam(dt, fwd, right, up, fast);
+
+                    if let Some(renderer) = &self.renderer {
+                        let sw = renderer.size.width.max(1) as f32;
+                        let sh = renderer.size.height.max(1) as f32;
+                        let vp = self.level_editor.view_proj_matrix(sw / sh);
+                        self.level_editor.update_hover(
+                            self.mouse_pos.0,
+                            self.mouse_pos.1,
+                            sw,
+                            sh,
+                            vp,
+                            &self.scene,
+                        );
+                        let over_ui = self.level_editor.is_mouse_over_ui(
+                            self.mouse_pos.0,
+                            self.mouse_pos.1,
+                            sh,
+                        );
+                        if !over_ui
+                            && !self.right_mouse_held
+                            && (self.left_mouse_held || self.left_mouse_clicked_editor)
+                        {
+                            let ctrl = self.keys.contains(&KeyCode::ControlLeft)
+                                || self.keys.contains(&KeyCode::ControlRight);
+                            self.level_editor.handle_world_action(
+                                &mut self.scene,
+                                self.left_mouse_clicked_editor,
+                                self.left_mouse_held,
+                                ctrl,
+                                dt,
+                            );
+                        }
+                    }
+                    self.left_mouse_clicked_editor = false;
+                } else if !self.paused {
                     let mut forward_input = 0.0;
                     let mut right_input = 0.0;
 
@@ -624,14 +691,18 @@ impl App {
             mouse_x: self.mouse_pos.0,
             mouse_y: self.mouse_pos.1,
             clicked: self.mouse_clicked,
+            right_clicked: self.right_mouse_clicked,
+            left_held: self.left_mouse_held,
         };
         self.mouse_clicked = false;
+        self.right_mouse_clicked = false;
         self.ui_draw.clear();
 
         let mut pending_action = MenuAction::None;
 
         let (view_proj, eye, focus_pos, skinned_draw) = match self.active_scene {
             ActiveScene::MainMenu => {
+                renderer.sync_terrain(&mut self.main_menu.terrain);
                 self.main_menu.collect_instances(&mut self.frame_instances);
                 let (vp, e) = self.main_menu.camera_matrices(aspect);
                 let sk = self.main_menu.skinned_draw();
@@ -655,34 +726,62 @@ impl App {
                 (vp, e, Vec3::ZERO, sk)
             }
             ActiveScene::Gameplay => {
+                renderer.sync_terrain(&mut self.scene.terrain);
                 self.scene.collect_instances(&mut self.frame_instances);
-                let target = self.scene.camera_target();
-                let (vp, e) = self.camera.view_proj_matrix(target);
                 let sk = self.scene.skinned_draw();
 
-                self.draw_enemy_nameplates(vp, screen_w, screen_h);
-                self.draw_hud(screen_w, screen_h);
+                if self.level_editor.active {
+                    let ctrl = self.keys.contains(&KeyCode::ControlLeft)
+                        || self.keys.contains(&KeyCode::ControlRight);
+                    self.level_editor.collect_world_overlays(
+                        &self.scene,
+                        ctrl,
+                        &mut self.frame_instances,
+                    );
+                    let vp = self.level_editor.view_proj_matrix(aspect);
+                    let e = self.level_editor.cam_pos;
+                    self.level_editor.draw_ui(
+                        &mut self.ui_draw,
+                        &ui_input,
+                        screen_w,
+                        screen_h,
+                        &mut self.scene,
+                    );
+                    (vp, e, e + self.level_editor.forward() * 12.0, sk)
+                } else {
+                    let target = self.scene.camera_target();
+                    let (vp, e) = self
+                        .camera
+                        .view_proj_matrix(target, |x, z| self.scene.terrain.sample_height(x, z));
 
-                if self.paused {
-                    self.ui_draw
-                        .rect(0.0, 0.0, screen_w, screen_h, uistyle::OVERLAY_DIM);
-                    if self.settings_menu.open {
-                        pending_action = self.settings_menu.draw(
-                            &mut self.ui_draw,
-                            &ui_input,
-                            screen_w,
-                            screen_h,
-                            &self.settings,
-                            vsync_enabled,
-                        );
-                    } else {
-                        pending_action =
-                            Self::draw_pause_menu(&mut self.ui_draw, &ui_input, screen_w, screen_h);
+                    self.draw_enemy_nameplates(vp, screen_w, screen_h);
+                    self.draw_hud(screen_w, screen_h);
+
+                    if self.paused {
+                        self.ui_draw
+                            .rect(0.0, 0.0, screen_w, screen_h, uistyle::OVERLAY_DIM);
+                        if self.settings_menu.open {
+                            pending_action = self.settings_menu.draw(
+                                &mut self.ui_draw,
+                                &ui_input,
+                                screen_w,
+                                screen_h,
+                                &self.settings,
+                                vsync_enabled,
+                            );
+                        } else {
+                            pending_action = Self::draw_pause_menu(
+                                &mut self.ui_draw,
+                                &ui_input,
+                                screen_w,
+                                screen_h,
+                            );
+                        }
+                    } else if self.inventory_open {
+                        self.draw_inventory(&ui_input, screen_w, screen_h);
                     }
-                } else if self.inventory_open {
-                    self.draw_inventory(&ui_input, screen_w, screen_h);
+                    (vp, e, self.scene.player.pos, sk)
                 }
-                (vp, e, self.scene.player.pos, sk)
             }
         };
 
@@ -766,7 +865,21 @@ impl ApplicationHandler for App {
             } => {
                 self.left_mouse_held = state == ElementState::Pressed;
                 if state == ElementState::Pressed {
-                    if self.active_scene == ActiveScene::Gameplay
+                    if self.active_scene == ActiveScene::Gameplay && self.level_editor.active {
+                        let sh = self
+                            .renderer
+                            .as_ref()
+                            .map(|r| r.size.height.max(1) as f32)
+                            .unwrap_or(720.0);
+                        if self
+                            .level_editor
+                            .is_mouse_over_ui(self.mouse_pos.0, self.mouse_pos.1, sh)
+                        {
+                            self.mouse_clicked = true;
+                        } else {
+                            self.left_mouse_clicked_editor = true;
+                        }
+                    } else if self.active_scene == ActiveScene::Gameplay
                         && !self.paused
                         && !self.inventory_open
                     {
@@ -780,6 +893,33 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                let pressed = state == ElementState::Pressed;
+                self.right_mouse_held = pressed;
+                if self.active_scene == ActiveScene::Gameplay && self.level_editor.active {
+                    let sh = self
+                        .renderer
+                        .as_ref()
+                        .map(|r| r.size.height.max(1) as f32)
+                        .unwrap_or(720.0);
+                    let over_ui = self
+                        .level_editor
+                        .is_mouse_over_ui(self.mouse_pos.0, self.mouse_pos.1, sh);
+                    if pressed {
+                        if over_ui {
+                            self.right_mouse_clicked = true;
+                        } else {
+                            self.set_cursor_captured(true);
+                        }
+                    } else {
+                        self.set_cursor_captured(false);
+                    }
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.active_scene == ActiveScene::Gameplay && !self.paused && !self.inventory_open
                 {
@@ -787,7 +927,14 @@ impl ApplicationHandler for App {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) * 0.05,
                     };
-                    self.camera.zoom(scroll);
+                    if self.level_editor.active {
+                        if self.level_editor.tool == EditorTool::Terrain {
+                            self.level_editor.brush_radius =
+                                (self.level_editor.brush_radius + scroll * 1.5).clamp(2.0, 40.0);
+                        }
+                    } else {
+                        self.camera.zoom(scroll);
+                    }
                 }
             }
             WindowEvent::KeyboardInput {
@@ -824,8 +971,22 @@ impl ApplicationHandler for App {
                                 }
                             }
                         }
-                    } else if code == KeyCode::Tab && !repeat {
+                    } else if code == KeyCode::F1 && !repeat {
+                        #[cfg(any(debug_assertions, feature = "dev-tools"))]
                         if self.active_scene == ActiveScene::Gameplay && !self.paused {
+                            self.inventory_open = false;
+                            let p_pos = self.scene.player.pos;
+                            self.level_editor.toggle(&mut self.scene, p_pos);
+                            self.set_cursor_captured(!self.level_editor.active);
+                            self.keys.clear();
+                            self.left_mouse_held = false;
+                            self.right_mouse_held = false;
+                        }
+                    } else if code == KeyCode::Tab && !repeat {
+                        if self.active_scene == ActiveScene::Gameplay
+                            && !self.paused
+                            && !self.level_editor.active
+                        {
                             self.inventory_open = !self.inventory_open;
                             self.set_cursor_captured(!self.inventory_open);
                             self.keys.clear();
@@ -834,8 +995,11 @@ impl ApplicationHandler for App {
                         if self.active_scene == ActiveScene::Gameplay
                             && !self.paused
                             && !self.inventory_open
+                            && !self.level_editor.active
                         {
                             self.scene.try_pickup_nearest();
+                        } else {
+                            self.keys.insert(code);
                         }
                     } else if code == KeyCode::KeyV && !repeat {
                         if let Some(renderer) = &mut self.renderer {
@@ -871,13 +1035,21 @@ impl ApplicationHandler for App {
         _device_id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
-        if self.active_scene == ActiveScene::Gameplay
-            && !self.paused
-            && !self.inventory_open
-            && self.mouse_captured
-        {
-            if let DeviceEvent::MouseMotion { delta } = event {
-                self.camera.rotate(-delta.0 as f32, delta.1 as f32);
+        if self.active_scene == ActiveScene::Gameplay && !self.paused && !self.inventory_open {
+            if self.level_editor.active {
+                if self.right_mouse_held {
+                    if let DeviceEvent::MouseMotion { delta } = event {
+                        self.level_editor.rotate_free_cam(
+                            -delta.0 as f32,
+                            delta.1 as f32,
+                            self.settings.mouse_sensitivity,
+                        );
+                    }
+                }
+            } else if self.mouse_captured {
+                if let DeviceEvent::MouseMotion { delta } = event {
+                    self.camera.rotate(-delta.0 as f32, delta.1 as f32);
+                }
             }
         }
     }

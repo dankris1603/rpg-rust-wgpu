@@ -2,6 +2,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::renderer::InstanceRaw;
 use super::game_object::{Aabb, GameObject};
+use super::terrain_object::TerrainObject;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnemyCategory {
@@ -40,7 +41,7 @@ pub struct EnemyObject {
     patrol_target: Vec3,
     anim_phase: f32,
     hit_flash: f32,
-    rng_seed: u32,
+    pub rng_seed: u32,
     attack_dealt: bool,
 }
 
@@ -141,7 +142,13 @@ impl EnemyObject {
     }
 
     /// Atualiza IA e retorna dano causado ao player neste frame (se houver)
-    pub fn update_ai(&mut self, dt: f32, player_pos: Vec3, player_level: u32) -> f32 {
+    pub fn update_ai(
+        &mut self,
+        dt: f32,
+        player_pos: Vec3,
+        player_level: u32,
+        terrain: &TerrainObject,
+    ) -> f32 {
         if !self.is_alive() {
             return 0.0;
         }
@@ -255,6 +262,8 @@ impl EnemyObject {
             }
             EnemyState::Dead => {}
         }
+
+        self.pos.y = terrain.sample_height(self.pos.x, self.pos.z);
 
         damage_to_player
     }

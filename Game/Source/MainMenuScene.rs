@@ -9,7 +9,7 @@ use crate::user_interface::{uistyle, UiDrawList, UiInput};
 
 pub struct MainMenuScene {
     pub camera_angle: f32,
-    terrain: TerrainObject,
+    pub terrain: TerrainObject,
     animator: CharacterAnimator,
 }
 

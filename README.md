@@ -34,7 +34,9 @@ Este repositório é um experimento prático aplicando a metodologia da **Master
 - [x] **Milestone 04 — Personagem com Animações:** Formato binário `EVCHSKN1` e **GPU Skinning** em WGSL (`skinned.wgsl` / `skinned_shadow.wgsl`), com animações de `Idle`, `Walk`, `Run`, `Jump` e `Attack` + sombras articuladas.
 - [x] **Milestone 05 — Vida, XP, Ataques, Itens e Inventário:** HUD de Vida/XP/Nível/Ouro, coleta no chão (`E`), ataque com clique esquerdo, arma visível na mão, troca de visual por armadura e inventário (`Tab`) com seleção, movimentação, uso de poções, equipamento e drop.
 - [x] **Milestone 06 — Inimigos (IA, Animações e Combate):** 200 inimigos configuráveis (`Flying`, `Blob`, `Big`) com patrulha, perseguição, agressividade, diferença de nível (5+), reset na morte do player, barras de vida acima da cabeça (com culling atrás da câmera) e drops de XP/ouro/itens.
-- [ ] **Milestones 07+ — Cenário, Level Editor (F1), Minimapa/Bússola, Quests/NPCs, Áudio Procedural e Pós-processamento.**
+- [x] **Milestone 07 — Cenário:** 12 variantes de natureza e props (`NatureKind` inspirado no `Stylized Nature MegaKit`) com *GPU instancing* e colisão cilíndrica apenas nas árvores.
+- [x] **Milestone 08 — Level Editor (F1):** Câmera livre (`RMB + WASD/QE`), terraformagem com brush (`LMB`/`Ctrl+LMB`/Scroll), geração procedural fBm + erosão hidráulica/térmica, preview e placement de props/mobs/itens, menu de contexto (botão direito), distribuição de 50 áreas de mobs e persistência binária (`EVLVL1` em `Assets/level.evlvl1`).
+- [ ] **Milestones 09+ — Minimapa/Bússola, Otimizações (BVH/Compute), Quests/NPCs, Áudio Procedural e Pós-processamento.**
 
 ---
 
@@ -77,4 +79,5 @@ cargo run --release
 | **E** | Coletar item próximo |
 | **Tab** | Abrir / fechar inventário |
 | **V** | Alternar VSync (`ON` / `OFF`) |
+| **F1** | Abrir / fechar Level Editor (modos Debug / `dev-tools`) |
 | **ESC** | Menu de pausa / Soltar cursor |
