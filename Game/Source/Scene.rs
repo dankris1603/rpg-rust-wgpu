@@ -1,4 +1,4 @@
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -8,14 +8,37 @@ use crate::character_asset::CharacterAsset;
 use crate::game_objects::enemy_object::{EnemyCategory, EnemyObject};
 use crate::game_objects::game_object::GameObject;
 use crate::game_objects::item_object::ItemObject;
-use crate::game_objects::nature_object::{NatureKind, NatureObject};
+use crate::game_objects::nature_object::{LodLevel, NatureKind, NatureObject};
+use crate::game_objects::npc_object::{NPCObject, NpcKind, QuestData};
 use crate::game_objects::player_object::PlayerObject;
 use crate::game_objects::terrain_object::TerrainObject;
 use crate::item::ItemType;
+use crate::render_culling::Frustum;
 use crate::renderer::{InstanceRaw, SkinnedDrawCall};
 
 pub const DEFAULT_LEVEL_PATH: &str = "Assets/level.evlvl1";
 const LEVEL_MAGIC: &[u8; 8] = b"EVLVL1\0\0";
+
+#[derive(Clone, Copy, Debug)]
+pub struct LodSettings {
+    pub high_dist: f32,
+    pub medium_dist: f32,
+    pub cull_dist: f32,
+    pub prop_cull_dist: f32,
+    pub show_radii: bool,
+}
+
+impl Default for LodSettings {
+    fn default() -> Self {
+        Self {
+            high_dist: 55.0,
+            medium_dist: 125.0,
+            cull_dist: 260.0,
+            prop_cull_dist: 140.0,
+            show_radii: false,
+        }
+    }
+}
 
 #[allow(dead_code)]
 pub struct Scene {
@@ -24,6 +47,10 @@ pub struct Scene {
     pub nature: Vec<NatureObject>,
     pub enemies: Vec<EnemyObject>,
     pub items: Vec<ItemObject>,
+    pub npcs: Vec<NPCObject>,
+    pub active_quest: Option<QuestData>,
+    pub lod: LodSettings,
+    pub minimap_dirty: bool,
     pub elapsed_time: f32,
     static_instances_cache: Vec<InstanceRaw>,
     drop_rng: u32,
@@ -105,12 +132,18 @@ impl Scene {
         let mut player = PlayerObject::new();
         player.pos.y = terrain.sample_height(player.pos.x, player.pos.z);
 
+        let npcs = Self::default_npcs(&terrain);
+
         let mut scene = Self {
             player,
             terrain,
             nature,
             enemies,
             items,
+            npcs,
+            active_quest: None,
+            lod: LodSettings::default(),
+            minimap_dirty: true,
             elapsed_time: 0.0,
             static_instances_cache: Vec::with_capacity(2048),
             drop_rng: 1337,
@@ -119,11 +152,29 @@ impl Scene {
         scene
     }
 
+    fn default_npcs(terrain: &TerrainObject) -> Vec<NPCObject> {
+        let spots = [
+            (NpcKind::Lyra, 4.5, 4.5, -2.3),
+            (NpcKind::Seraphina, -5.0, 4.0, 2.2),
+            (NpcKind::Kaelen, 6.0, -4.5, -0.7),
+            (NpcKind::Mira, -6.0, -5.0, 0.8),
+            (NpcKind::Thalor, 0.0, -6.5, 0.0),
+        ];
+        spots
+            .iter()
+            .map(|&(kind, x, z, yaw)| {
+                let y = terrain.sample_height(x, z);
+                NPCObject::new(kind, Vec3::new(x, y, z), yaw)
+            })
+            .collect()
+    }
+
     pub fn rebuild_static_cache(&mut self) {
         self.static_instances_cache.clear();
         for prop in &self.nature {
             prop.collect_instances(&mut self.static_instances_cache);
         }
+        self.minimap_dirty = true;
     }
 
     pub fn resnap_entities_to_terrain(&mut self) {
@@ -136,6 +187,9 @@ impl Scene {
         }
         for item in &mut self.items {
             item.pos.y = self.terrain.sample_height(item.pos.x, item.pos.z);
+        }
+        for npc in &mut self.npcs {
+            npc.pos.y = self.terrain.sample_height(npc.pos.x, npc.pos.z);
         }
         let py = self.terrain.sample_height(self.player.pos.x, self.player.pos.z);
         if self.player.pos.y < py || self.player.on_ground {
@@ -199,6 +253,16 @@ impl Scene {
             buf.write_all(&item.pos.x.to_le_bytes())?;
             buf.write_all(&item.pos.y.to_le_bytes())?;
             buf.write_all(&item.pos.z.to_le_bytes())?;
+        }
+
+        // NPCs
+        buf.write_all(&(self.npcs.len() as u32).to_le_bytes())?;
+        for npc in &self.npcs {
+            buf.write_all(&[npc.kind as u8])?;
+            buf.write_all(&npc.pos.x.to_le_bytes())?;
+            buf.write_all(&npc.pos.y.to_le_bytes())?;
+            buf.write_all(&npc.pos.z.to_le_bytes())?;
+            buf.write_all(&npc.yaw.to_le_bytes())?;
         }
 
         fs::write(path, buf)
@@ -277,9 +341,25 @@ impl Scene {
             items.push(ItemObject::new(Vec3::new(x, y, z), ty, i as f32 * 0.7));
         }
 
+        let mut npcs = Vec::new();
+        if let Ok(npc_count) = read_u32(&mut cursor) {
+            for _ in 0..(npc_count as usize) {
+                let kind = NpcKind::from_u8(read_u8(&mut cursor)?).unwrap_or(NpcKind::Lyra);
+                let x = read_f32(&mut cursor)?;
+                let y = read_f32(&mut cursor)?;
+                let z = read_f32(&mut cursor)?;
+                let yaw = read_f32(&mut cursor)?;
+                npcs.push(NPCObject::new(kind, Vec3::new(x, y, z), yaw));
+            }
+        }
+        if npcs.is_empty() {
+            npcs = Self::default_npcs(&self.terrain);
+        }
+
         self.nature = nature;
         self.enemies = enemies;
         self.items = items;
+        self.npcs = npcs;
         self.player.pos.y = self.terrain.sample_height(self.player.pos.x, self.player.pos.z);
         self.rebuild_static_cache();
         Ok(())
@@ -341,6 +421,11 @@ impl Scene {
                         gained_xp += enemy.xp_reward();
                         gained_gold += enemy.gold_reward();
                         drops.push((enemy.pos, ItemType::Potion));
+                        if let Some(q) = &mut self.active_quest {
+                            if enemy.category == q.target_category && q.current_kills < q.required_kills {
+                                q.current_kills += 1;
+                            }
+                        }
                     }
                 }
             }
@@ -418,17 +503,175 @@ impl Scene {
             .push(ItemObject::new(drop_pos, item_type, self.elapsed_time));
     }
 
-    pub fn collect_instances(&self, out: &mut Vec<InstanceRaw>) {
-        out.clear();
-        out.extend_from_slice(&self.static_instances_cache);
-        for item in &self.items {
-            item.collect_animated_instance(self.elapsed_time, out);
+    pub fn nearest_npc(&self) -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, npc) in self.npcs.iter().enumerate() {
+            let d = npc.pos.distance(self.player.pos);
+            if d <= 3.2 && best.map_or(true, |(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
         }
+        best.map(|(idx, _)| idx)
+    }
+
+    pub fn generate_quest_for_npc(&mut self, npc_idx: usize) -> QuestData {
+        let npc_name = self
+            .npcs
+            .get(npc_idx)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| "Guia".to_string());
+        let cats = [
+            EnemyCategory::Blob,
+            EnemyCategory::Flying,
+            EnemyCategory::Big,
+        ];
+        let r = self.next_drop_rand();
+        let target_category = cats[(r * cats.len() as f32) as usize % cats.len()];
+        let required_kills = 3 + ((self.next_drop_rand() * 8.0) as u32).min(7);
+        let target_level = self.player.level;
+
+        // Procura um inimigo vivo daquela categoria com nível próximo ao do player
+        let target_spawn_pos = self
+            .enemies
+            .iter()
+            .filter(|e| {
+                e.is_alive()
+                    && e.category == target_category
+                    && (e.level as i32 - target_level as i32).abs() <= 2
+            })
+            .min_by(|a, b| {
+                a.spawn_pos
+                    .distance_squared(self.player.pos)
+                    .partial_cmp(&b.spawn_pos.distance_squared(self.player.pos))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .or_else(|| {
+                self.enemies
+                    .iter()
+                    .find(|e| e.is_alive() && e.category == target_category)
+            })
+            .map(|e| e.spawn_pos);
+
+        let reward_xp = (required_kills as f32) * (35.0 + target_level as f32 * 12.0);
+        let reward_gold = required_kills * (12 + target_level * 5);
+
+        QuestData {
+            npc_index: npc_idx,
+            npc_name,
+            target_category,
+            target_level,
+            required_kills,
+            current_kills: 0,
+            reward_xp,
+            reward_gold,
+            target_spawn_pos,
+        }
+    }
+
+    pub fn accept_quest(&mut self, quest: QuestData) {
+        self.active_quest = Some(quest);
+    }
+
+    pub fn complete_active_quest(&mut self) -> bool {
+        let Some(q) = self.active_quest.take() else {
+            return false;
+        };
+        if !q.is_completed() {
+            self.active_quest = Some(q);
+            return false;
+        }
+        self.player.add_xp(q.reward_xp);
+        self.player.gold += q.reward_gold;
+        true
+    }
+
+    pub fn collect_instances(&self, view_proj: Mat4, camera_pos: Vec3, out: &mut Vec<InstanceRaw>) {
+        out.clear();
+        let frustum = Frustum::from_view_proj(view_proj);
+
+        // Props e árvores com Frustum Culling, Distância e LOD configurável
+        for obj in &self.nature {
+            let dist = obj.position.distance(camera_pos);
+            if !obj.has_collision() && dist > self.lod.prop_cull_dist {
+                continue;
+            }
+            if dist > self.lod.cull_dist {
+                continue;
+            }
+            if !frustum.intersects_aabb(&obj.get_world_bounds()) {
+                continue;
+            }
+            let lod = if dist < self.lod.high_dist {
+                LodLevel::High
+            } else if dist < self.lod.medium_dist {
+                LodLevel::Medium
+            } else {
+                LodLevel::Billboard
+            };
+            obj.collect_lod_instances(lod, out);
+        }
+
+        // Visualização dos raios de LOD na cena (anéis no terreno ao redor da câmera)
+        if self.lod.show_radii {
+            let rings = [
+                (self.lod.high_dist, [0.20, 0.95, 0.35, 0.0], 48),
+                (self.lod.medium_dist, [0.98, 0.78, 0.18, 0.0], 64),
+                (self.lod.cull_dist, [0.95, 0.22, 0.22, 0.0], 80),
+            ];
+            let half = self.terrain.half_size();
+            for (r, col, segs) in rings {
+                for i in 0..segs {
+                    let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let wx = camera_pos.x + ang.cos() * r;
+                    let wz = camera_pos.z + ang.sin() * r;
+                    if wx.abs() > half || wz.abs() > half {
+                        continue;
+                    }
+                    let wy = self.terrain.sample_height(wx, wz) + 0.35;
+                    out.push(InstanceRaw::from_matrix(
+                        Mat4::from_scale_rotation_translation(
+                            Vec3::new(1.1, 0.35, 0.45),
+                            Quat::from_rotation_y(-ang),
+                            Vec3::new(wx, wy, wz),
+                        ),
+                        col,
+                    ));
+                }
+            }
+        }
+
+        // Itens coletáveis (culling de distância + frustum)
+        for item in &self.items {
+            if item.pos.distance_squared(camera_pos) <= 110.0 * 110.0
+                && frustum.intersects_aabb(&item.get_world_bounds())
+            {
+                item.collect_animated_instance(self.elapsed_time, out);
+            }
+        }
+
+        // Inimigos (culling de distância + frustum)
         for enemy in &self.enemies {
-            if enemy.is_alive() && enemy.pos.distance_squared(self.player.pos) < 180.0 * 180.0 {
+            if enemy.is_alive()
+                && enemy.pos.distance_squared(camera_pos) <= 180.0 * 180.0
+                && frustum.intersects_sphere(enemy.pos + Vec3::Y, 2.4)
+            {
                 enemy.collect_enemy_instances(out);
             }
         }
+
+        // NPCs
+        for (idx, npc) in self.npcs.iter().enumerate() {
+            if npc.pos.distance_squared(camera_pos) <= 180.0 * 180.0
+                && frustum.intersects_sphere(npc.pos + Vec3::Y, 2.2)
+            {
+                let has_marker = self
+                    .active_quest
+                    .as_ref()
+                    .map_or(true, |q| q.npc_index == idx && q.is_completed());
+                npc.collect_npc_instances(self.elapsed_time, has_marker, out);
+            }
+        }
+
         self.player.collect_weapon_instance(out);
     }
 

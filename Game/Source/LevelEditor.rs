@@ -3,9 +3,10 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use crate::game_objects::enemy_object::{EnemyCategory, EnemyObject};
 use crate::game_objects::item_object::ItemObject;
 use crate::game_objects::nature_object::{NatureKind, NatureObject};
+use crate::game_objects::npc_object::{NPCObject, NpcKind};
 use crate::item::ItemType;
 use crate::renderer::InstanceRaw;
-use crate::scene::{Scene, DEFAULT_LEVEL_PATH};
+use crate::scene::{LodSettings, Scene, DEFAULT_LEVEL_PATH};
 use crate::user_interface::{uistyle, UiDrawList, UiInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub enum EditorTool {
     Props,
     Enemies,
     Items,
+    Npcs,
+    Lod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +24,7 @@ pub enum ContextTarget {
     Prop(NatureKind),
     Enemy(EnemyCategory),
     Item(ItemType),
+    Npc(NpcKind),
 }
 
 pub struct ContextMenuState {
@@ -57,6 +61,7 @@ pub struct LevelEditor {
     pub enemy_level: f32,
     pub mob_distribute_count: f32,
     pub selected_item: ItemType,
+    pub selected_npc: NpcKind,
 
     // Hover & context menu
     pub hover_hit: Option<Vec3>,
@@ -90,6 +95,7 @@ impl LevelEditor {
             enemy_level: 1.0,
             mob_distribute_count: 500.0,
             selected_item: ItemType::Potion,
+            selected_npc: NpcKind::Lyra,
             hover_hit: None,
             context_menu: None,
             confirm_distribute: false,
@@ -125,7 +131,7 @@ impl LevelEditor {
     }
 
     pub fn panel_rect(&self, screen_h: f32) -> (f32, f32, f32, f32) {
-        (14.0, 14.0, 290.0, (screen_h - 28.0).min(680.0))
+        (14.0, 14.0, 324.0, (screen_h - 28.0).min(680.0))
     }
 
     pub fn is_mouse_over_ui(&self, mx: f32, my: f32, screen_h: f32) -> bool {
@@ -328,6 +334,33 @@ impl LevelEditor {
                     }
                 }
             }
+            EditorTool::Npcs => {
+                if clicked {
+                    if ctrl_held {
+                        if let Some((idx, _)) = scene
+                            .npcs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| {
+                                Vec3::new(n.pos.x - hit.x, 0.0, n.pos.z - hit.z).length() <= 3.2
+                            })
+                            .min_by(|(_, a), (_, b)| {
+                                a.pos
+                                    .distance_squared(hit)
+                                    .partial_cmp(&b.pos.distance_squared(hit))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                        {
+                            scene.npcs.remove(idx);
+                            self.set_status("NPC removido");
+                        }
+                    } else {
+                        let yaw = self.next_rand() * std::f32::consts::TAU;
+                        scene.npcs.push(NPCObject::new(self.selected_npc, hit, yaw));
+                    }
+                }
+            }
+            EditorTool::Lod => {}
         }
     }
 
@@ -408,6 +441,18 @@ impl LevelEditor {
                     [c[0], c[1], c[2], 0.0],
                 ));
             }
+            EditorTool::Npcs => {
+                let c = self.selected_npc.outfit_color();
+                out.push(InstanceRaw::from_matrix(
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(0.65, 1.85, 0.45),
+                        Quat::IDENTITY,
+                        hit + Vec3::new(0.0, 0.92, 0.0),
+                    ),
+                    [c[0], c[1], c[2], 0.0],
+                ));
+            }
+            EditorTool::Lod => {}
         }
     }
 
@@ -452,12 +497,14 @@ impl LevelEditor {
 
         // Abas de ferramentas
         let tabs = [
-            (EditorTool::Terrain, "Terreno"),
+            (EditorTool::Terrain, "Terr"),
             (EditorTool::Props, "Props"),
             (EditorTool::Enemies, "Mobs"),
             (EditorTool::Items, "Itens"),
+            (EditorTool::Npcs, "NPCs"),
+            (EditorTool::Lod, "LOD"),
         ];
-        let tab_w = (pw - 24.0 - 12.0) / 4.0;
+        let tab_w = (pw - 24.0 - 20.0) / 6.0;
         let tab_y = py + 74.0;
         for (i, (tool, label)) in tabs.iter().enumerate() {
             let tx = px + 12.0 + i as f32 * (tab_w + 4.0);
@@ -824,6 +871,132 @@ impl LevelEditor {
                     cy += 30.0;
                 }
             }
+            EditorTool::Npcs => {
+                ui.text(cx, cy, 1.5, uistyle::MUTED_TEXT, "RMB na lista = Opcoes");
+                cy += 20.0;
+
+                for kind in NpcKind::ALL {
+                    let c = kind.outfit_color();
+                    ui.rect(cx + 4.0, cy + 5.0, 16.0, 16.0, [c[0], c[1], c[2], 1.0]);
+                    let (lmb, rmb) = ui.compact_button(
+                        cx + 24.0,
+                        cy,
+                        cw - 24.0,
+                        26.0,
+                        kind.default_name(),
+                        self.selected_npc == kind,
+                        input,
+                    );
+                    if lmb {
+                        self.selected_npc = kind;
+                    }
+                    if rmb {
+                        self.selected_npc = kind;
+                        self.context_menu = Some(ContextMenuState {
+                            target: ContextTarget::Npc(kind),
+                            x: input.mouse_x,
+                            y: input.mouse_y,
+                            spawn_radius: 15.0,
+                            spawn_count: 3.0,
+                        });
+                    }
+                    cy += 30.0;
+                }
+            }
+            EditorTool::Lod => {
+                ui.text(cx, cy, 1.6, uistyle::ACCENT, "CONTROLE DE LOD E CULLING");
+                cy += 22.0;
+
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("LOD 0->1 (Verde): {:.0}m", scene.lod.high_dist),
+                    &mut scene.lod.high_dist,
+                    15.0,
+                    120.0,
+                    input,
+                );
+                cy += 40.0;
+
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("LOD 1->2 (Amarelo): {:.0}m", scene.lod.medium_dist),
+                    &mut scene.lod.medium_dist,
+                    40.0,
+                    220.0,
+                    input,
+                );
+                cy += 40.0;
+
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Culling Max (Verm): {:.0}m", scene.lod.cull_dist),
+                    &mut scene.lod.cull_dist,
+                    80.0,
+                    350.0,
+                    input,
+                );
+                cy += 40.0;
+
+                ui.slider_f32(
+                    cx,
+                    cy,
+                    cw,
+                    &format!("Props Pequenos: {:.0}m", scene.lod.prop_cull_dist),
+                    &mut scene.lod.prop_cull_dist,
+                    30.0,
+                    250.0,
+                    input,
+                );
+                cy += 42.0;
+
+                if scene.lod.medium_dist < scene.lod.high_dist + 5.0 {
+                    scene.lod.medium_dist = scene.lod.high_dist + 5.0;
+                }
+                if scene.lod.cull_dist < scene.lod.medium_dist + 10.0 {
+                    scene.lod.cull_dist = scene.lod.medium_dist + 10.0;
+                }
+
+                let ring_label = if scene.lod.show_radii {
+                    "Raios LOD na Cena: ON"
+                } else {
+                    "Raios LOD na Cena: OFF"
+                };
+                let (toggle_rings, _) = ui.compact_button(
+                    cx,
+                    cy,
+                    cw,
+                    30.0,
+                    ring_label,
+                    scene.lod.show_radii,
+                    input,
+                );
+                if toggle_rings {
+                    scene.lod.show_radii = !scene.lod.show_radii;
+                }
+                cy += 38.0;
+
+                let (reset_lod, _) =
+                    ui.compact_button(cx, cy, cw, 28.0, "Restaurar Padrao", false, input);
+                if reset_lod {
+                    let keep_show = scene.lod.show_radii;
+                    scene.lod = LodSettings::default();
+                    scene.lod.show_radii = keep_show;
+                    self.set_status("LOD restaurado!");
+                }
+                cy += 42.0;
+
+                ui.text(cx, cy, 1.4, [0.20, 0.95, 0.35, 1.0], "Verde: Detalhe Maximo (LOD 0)");
+                cy += 18.0;
+                ui.text(cx, cy, 1.4, [0.98, 0.78, 0.18, 1.0], "Amarelo: Medio - 3 cubos (LOD 1)");
+                cy += 18.0;
+                ui.text(cx, cy, 1.4, [0.95, 0.22, 0.22, 1.0], "Vermelho: Limite Culling (LOD 2)");
+            }
         }
 
         // Rodapé do painel: contadores + status
@@ -869,6 +1042,9 @@ impl LevelEditor {
                     }
                     ContextTarget::Item(ty) => {
                         scene.items.retain(|it| it.item_type != ty);
+                    }
+                    ContextTarget::Npc(k) => {
+                        scene.npcs.retain(|n| n.kind != k);
                     }
                 }
                 self.set_status("Instancias removidas!");
@@ -965,6 +1141,10 @@ impl LevelEditor {
                 ContextTarget::Item(ty) => {
                     let phase = self.next_rand() * 6.0;
                     scene.items.push(ItemObject::new(pos, ty, phase));
+                }
+                ContextTarget::Npc(k) => {
+                    let yaw = self.next_rand() * std::f32::consts::TAU;
+                    scene.npcs.push(NPCObject::new(k, pos, yaw));
                 }
             }
         }

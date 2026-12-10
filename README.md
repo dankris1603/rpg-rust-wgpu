@@ -36,7 +36,10 @@ Este repositório é um experimento prático aplicando a metodologia da **Master
 - [x] **Milestone 06 — Inimigos (IA, Animações e Combate):** 200 inimigos configuráveis (`Flying`, `Blob`, `Big`) com patrulha, perseguição, agressividade, diferença de nível (5+), reset na morte do player, barras de vida acima da cabeça (com culling atrás da câmera) e drops de XP/ouro/itens.
 - [x] **Milestone 07 — Cenário:** 12 variantes de natureza e props (`NatureKind` inspirado no `Stylized Nature MegaKit`) com *GPU instancing* e colisão cilíndrica apenas nas árvores.
 - [x] **Milestone 08 — Level Editor (F1):** Câmera livre (`RMB + WASD/QE`), terraformagem com brush (`LMB`/`Ctrl+LMB`/Scroll), geração procedural fBm + erosão hidráulica/térmica, preview e placement de props/mobs/itens, menu de contexto (botão direito), distribuição de 50 áreas de mobs e persistência binária (`EVLVL1` em `Assets/level.evlvl1`).
-- [ ] **Milestones 09+ — Minimapa/Bússola, Otimizações (BVH/Compute), Quests/NPCs, Áudio Procedural e Pós-processamento.**
+- [x] **Milestone 09 — Minimapa e Bússola:** Bússola estilo Skyrim no topo da HUD, minimapa radial (`60m`), mapa completo (`M`) com snapshot top-down estático, tooltips, indicadores cardeais e marcador de destino clicável.
+- [x] **Milestones 10 e 11 — Otimizações (Culling + LOD):** Frustum culling (`RenderCulling.rs`), culling por distância, **3 níveis de LOD** em `NatureObject` (`High`, `Medium`, `Billboard`) e culling/overlap otimizado nos Shadow Cascades.
+- [x] **Milestone 12 — Quests e NPCs:** 5 NPCs interativos (`E`), geração de quests aleatórias, HUD lateral da quest, marcadores na bússola (vermelho até o inimigo, dourado até o NPC) e aba `NPCs` no Level Editor (`F1`).
+- [ ] **Milestones 13+ — Áudio Procedural (`cpal`) e Pós-processamento WGSL (Fresnel, SSAO, Bloom, DoF, Fog, Skybox dinâmico).**
 
 ---
 
@@ -76,8 +79,9 @@ cargo run --release
 | **Shift Esquerdo** | Correr |
 | **Espaço** | Pular |
 | **Scroll do Mouse** | Zoom da câmera |
-| **E** | Coletar item próximo |
+| **E** | Coletar item / Falar com NPC |
 | **Tab** | Abrir / fechar inventário |
+| **M** | Abrir / fechar mapa do mundo |
 | **V** | Alternar VSync (`ON` / `OFF`) |
 | **F1** | Abrir / fechar Level Editor (modos Debug / `dev-tools`) |
 | **ESC** | Menu de pausa / Soltar cursor |

@@ -11,11 +11,13 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::camera::ThirdPersonCamera;
 use crate::character_asset::CharacterAsset;
+use crate::game_objects::npc_object::QuestData;
 use crate::game_settings::{GameSettings, ShadowQuality};
 use crate::item::INVENTORY_SLOTS;
 use crate::level_editor::{EditorTool, LevelEditor};
 use crate::main_menu_scene::MainMenuScene;
 use crate::menu_action::MenuAction;
+use crate::minimap::Minimap;
 use crate::renderer::{InstanceRaw, Renderer};
 use crate::scene::Scene;
 use crate::settings_menu::SettingsMenu;
@@ -39,6 +41,8 @@ pub struct App {
     settings_menu: SettingsMenu,
     paused: bool,
     inventory_open: bool,
+    minimap: Minimap,
+    active_npc_dialog: Option<(usize, Option<QuestData>)>,
     level_editor: LevelEditor,
 
     keys: HashSet<KeyCode>,
@@ -76,6 +80,8 @@ impl App {
             settings_menu: SettingsMenu::new(),
             paused: false,
             inventory_open: false,
+            minimap: Minimap::new(),
+            active_npc_dialog: None,
             level_editor: LevelEditor::new(),
             keys: HashSet::new(),
             left_mouse_held: false,
@@ -349,7 +355,7 @@ impl App {
         );
 
         // Lista de controles (canto superior direito)
-        self.ui_draw.panel(screen_w - 246.0, 18.0, 228.0, 128.0);
+        self.ui_draw.panel(screen_w - 246.0, 18.0, 228.0, 146.0);
         self.ui_draw
             .text(screen_w - 232.0, 28.0, 1.8, uistyle::ACCENT, "CONTROLES");
         self.ui_draw
@@ -357,12 +363,63 @@ impl App {
         self.ui_draw
             .text(screen_w - 232.0, 70.0, 1.7, uistyle::TEXT, "Clique Esq: Atacar");
         self.ui_draw
-            .text(screen_w - 232.0, 90.0, 1.7, uistyle::TEXT, "E: Coletar | Tab: Mochila");
+            .text(screen_w - 232.0, 90.0, 1.7, uistyle::TEXT, "E: Coletar / Falar");
         self.ui_draw
-            .text(screen_w - 232.0, 110.0, 1.7, uistyle::TEXT, "V: VSync | ESC: Pausa");
+            .text(screen_w - 232.0, 110.0, 1.7, uistyle::TEXT, "Tab: Mochila | M: Mapa");
+        self.ui_draw
+            .text(screen_w - 232.0, 130.0, 1.7, uistyle::TEXT, "V: VSync | ESC: Pausa");
 
-        // Prompt de coleta [E] quando próximo a um item no chão
-        if !self.inventory_open && !self.paused {
+        // Bússola no topo e Minimapa radial no canto inferior esquerdo
+        self.minimap.draw_compass(
+            &mut self.ui_draw,
+            screen_w,
+            self.camera.yaw,
+            self.scene.player.pos,
+            self.scene.active_quest.as_ref(),
+            &self.scene.npcs,
+        );
+        self.minimap.draw_radial_hud(
+            &mut self.ui_draw,
+            screen_h,
+            self.scene.player.pos,
+            self.scene.player.level,
+            &self.scene.enemies,
+            &self.scene.items,
+            &self.scene.npcs,
+        );
+
+        // Painel da Quest Ativa na lateral esquerda
+        if let Some(q) = &self.scene.active_quest {
+            self.ui_draw.panel(18.0, 160.0, 310.0, 96.0);
+            self.ui_draw
+                .text(32.0, 170.0, 1.8, uistyle::ACCENT, "QUEST ATIVA");
+            let status_txt = if q.is_completed() {
+                format!("Concluida! Volte a {}", q.npc_name)
+            } else {
+                format!(
+                    "Derrotar {}: {}/{}",
+                    q.enemy_label(),
+                    q.current_kills,
+                    q.required_kills
+                )
+            };
+            let col = if q.is_completed() {
+                [0.45, 0.92, 0.45, 1.0]
+            } else {
+                uistyle::TEXT
+            };
+            self.ui_draw.text(32.0, 194.0, 1.6, col, &status_txt);
+            self.ui_draw.text(
+                32.0,
+                218.0,
+                1.5,
+                uistyle::MUTED_TEXT,
+                &format!("Recompensa: {:.0} XP | {} Ouro", q.reward_xp, q.reward_gold),
+            );
+        }
+
+        // Prompt de coleta / NPC [E]
+        if !self.inventory_open && !self.paused && !self.minimap.is_open && self.active_npc_dialog.is_none() {
             if let Some((_, item_type)) = self.scene.nearest_item() {
                 let prompt = format!("[E] Coletar {}", item_type.name());
                 let pw = 340.0;
@@ -371,7 +428,140 @@ impl App {
                 self.ui_draw.panel(px, py, pw, 42.0);
                 self.ui_draw
                     .text_centered(screen_w * 0.5, py + 13.0, 2.1, uistyle::ACCENT, &prompt);
+            } else if let Some(npc_idx) = self.scene.nearest_npc() {
+                let prompt = format!("[E] Falar com {}", self.scene.npcs[npc_idx].name);
+                let pw = 380.0;
+                let px = (screen_w - pw) * 0.5;
+                let py = screen_h - 90.0;
+                self.ui_draw.panel(px, py, pw, 42.0);
+                self.ui_draw
+                    .text_centered(screen_w * 0.5, py + 13.0, 2.0, uistyle::ACCENT, &prompt);
             }
+        }
+    }
+
+    fn draw_npc_nameplates(
+        &mut self,
+        view_proj: glam::Mat4,
+        screen_w: f32,
+        screen_h: f32,
+    ) {
+        let p_pos = self.scene.player.pos;
+        for npc in &self.scene.npcs {
+            if npc.pos.distance(p_pos) > 22.0 {
+                continue;
+            }
+            if let Some((sx, sy)) = ThirdPersonCamera::project_to_screen(
+                view_proj,
+                npc.head_world_pos(),
+                screen_w,
+                screen_h,
+            ) {
+                self.ui_draw
+                    .text_centered(sx, sy - 10.0, 1.6, uistyle::ACCENT, &npc.name);
+            }
+        }
+    }
+
+    fn draw_npc_dialog(&mut self, input: &UiInput, screen_w: f32, screen_h: f32) {
+        let Some((npc_idx, offered)) = self.active_npc_dialog.clone() else {
+            return;
+        };
+        let npc_name = self
+            .scene
+            .npcs
+            .get(npc_idx)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| "NPC".to_string());
+
+        self.ui_draw
+            .rect(0.0, 0.0, screen_w, screen_h, uistyle::OVERLAY_DIM);
+
+        let pw = 480.0;
+        let ph = 290.0;
+        let px = (screen_w - pw) * 0.5;
+        let py = (screen_h - ph) * 0.5;
+        self.ui_draw.panel(px, py, pw, ph);
+        self.ui_draw
+            .text_centered(screen_w * 0.5, py + 20.0, 2.5, uistyle::ACCENT, &npc_name);
+
+        let mut close_dialog = false;
+
+        if let Some(active) = &self.scene.active_quest {
+            if active.npc_index == npc_idx && active.is_completed() {
+                self.ui_draw.text_centered(
+                    screen_w * 0.5,
+                    py + 76.0,
+                    1.9,
+                    [0.45, 0.92, 0.45, 1.0],
+                    "Missao concluida! Aqui esta sua recompensa:",
+                );
+                self.ui_draw.text_centered(
+                    screen_w * 0.5,
+                    py + 108.0,
+                    1.8,
+                    uistyle::TEXT,
+                    &format!("+{:.0} XP  |  +{} Ouro", active.reward_xp, active.reward_gold),
+                );
+                if self
+                    .ui_draw
+                    .button(px + 60.0, py + 170.0, pw - 120.0, 44.0, "Entregar Quest", input)
+                {
+                    self.scene.complete_active_quest();
+                    close_dialog = true;
+                }
+            } else {
+                self.ui_draw.text_centered(
+                    screen_w * 0.5,
+                    py + 82.0,
+                    1.8,
+                    uistyle::TEXT,
+                    &format!(
+                        "Quest em andamento ({}/{} {})",
+                        active.current_kills,
+                        active.required_kills,
+                        active.enemy_label()
+                    ),
+                );
+                self.ui_draw.text_centered(
+                    screen_w * 0.5,
+                    py + 114.0,
+                    1.6,
+                    uistyle::MUTED_TEXT,
+                    "Siga o marcador vermelho na bussola!",
+                );
+            }
+        } else if let Some(q) = &offered {
+            self.ui_draw.text_centered(
+                screen_w * 0.5,
+                py + 76.0,
+                1.8,
+                uistyle::TEXT,
+                &format!("Derrote {}x {}", q.required_kills, q.enemy_label()),
+            );
+            self.ui_draw.text_centered(
+                screen_w * 0.5,
+                py + 108.0,
+                1.7,
+                uistyle::MUTED_TEXT,
+                &format!("Recompensa: {:.0} XP e {} Ouro", q.reward_xp, q.reward_gold),
+            );
+            if self
+                .ui_draw
+                .button(px + 60.0, py + 165.0, pw - 120.0, 44.0, "Aceitar Quest", input)
+            {
+                self.scene.accept_quest(q.clone());
+                close_dialog = true;
+            }
+        }
+
+        if self
+            .ui_draw
+            .button(px + 120.0, py + 224.0, pw - 240.0, 38.0, "Fechar", input)
+            || close_dialog
+        {
+            self.active_npc_dialog = None;
+            self.set_cursor_captured(true);
         }
     }
 
@@ -623,7 +813,7 @@ impl App {
                         }
                     }
                     self.left_mouse_clicked_editor = false;
-                } else if !self.paused {
+                } else if !self.paused && !self.minimap.is_open && self.active_npc_dialog.is_none() {
                     let mut forward_input = 0.0;
                     let mut right_input = 0.0;
 
@@ -727,10 +917,18 @@ impl App {
             }
             ActiveScene::Gameplay => {
                 renderer.sync_terrain(&mut self.scene.terrain);
-                self.scene.collect_instances(&mut self.frame_instances);
+                if self.scene.minimap_dirty {
+                    self.minimap
+                        .bake_static_map(&self.scene.terrain, &self.scene.nature);
+                    self.scene.minimap_dirty = false;
+                }
                 let sk = self.scene.skinned_draw();
 
                 if self.level_editor.active {
+                    let vp = self.level_editor.view_proj_matrix(aspect);
+                    let e = self.level_editor.cam_pos;
+                    self.scene
+                        .collect_instances(vp, e, &mut self.frame_instances);
                     let ctrl = self.keys.contains(&KeyCode::ControlLeft)
                         || self.keys.contains(&KeyCode::ControlRight);
                     self.level_editor.collect_world_overlays(
@@ -738,8 +936,6 @@ impl App {
                         ctrl,
                         &mut self.frame_instances,
                     );
-                    let vp = self.level_editor.view_proj_matrix(aspect);
-                    let e = self.level_editor.cam_pos;
                     self.level_editor.draw_ui(
                         &mut self.ui_draw,
                         &ui_input,
@@ -753,8 +949,11 @@ impl App {
                     let (vp, e) = self
                         .camera
                         .view_proj_matrix(target, |x, z| self.scene.terrain.sample_height(x, z));
+                    self.scene
+                        .collect_instances(vp, e, &mut self.frame_instances);
 
                     self.draw_enemy_nameplates(vp, screen_w, screen_h);
+                    self.draw_npc_nameplates(vp, screen_w, screen_h);
                     self.draw_hud(screen_w, screen_h);
 
                     if self.paused {
@@ -779,6 +978,20 @@ impl App {
                         }
                     } else if self.inventory_open {
                         self.draw_inventory(&ui_input, screen_w, screen_h);
+                    } else if self.minimap.is_open {
+                        self.minimap.draw_full_map(
+                            &mut self.ui_draw,
+                            &ui_input,
+                            screen_w,
+                            screen_h,
+                            self.scene.player.pos,
+                            self.scene.player.level,
+                            &self.scene.enemies,
+                            &self.scene.items,
+                            &self.scene.npcs,
+                        );
+                    } else if self.active_npc_dialog.is_some() {
+                        self.draw_npc_dialog(&ui_input, screen_w, screen_h);
                     }
                     (vp, e, self.scene.player.pos, sk)
                 }
@@ -882,6 +1095,8 @@ impl ApplicationHandler for App {
                     } else if self.active_scene == ActiveScene::Gameplay
                         && !self.paused
                         && !self.inventory_open
+                        && !self.minimap.is_open
+                        && self.active_npc_dialog.is_none()
                     {
                         if !self.mouse_captured {
                             self.set_cursor_captured(true);
@@ -963,6 +1178,12 @@ impl ApplicationHandler for App {
                                 } else if self.inventory_open {
                                     self.inventory_open = false;
                                     self.set_cursor_captured(true);
+                                } else if self.minimap.is_open {
+                                    self.minimap.is_open = false;
+                                    self.set_cursor_captured(true);
+                                } else if self.active_npc_dialog.is_some() {
+                                    self.active_npc_dialog = None;
+                                    self.set_cursor_captured(true);
                                 } else {
                                     self.paused = !self.paused;
                                     self.set_cursor_captured(!self.paused);
@@ -975,6 +1196,8 @@ impl ApplicationHandler for App {
                         #[cfg(any(debug_assertions, feature = "dev-tools"))]
                         if self.active_scene == ActiveScene::Gameplay && !self.paused {
                             self.inventory_open = false;
+                            self.minimap.is_open = false;
+                            self.active_npc_dialog = None;
                             let p_pos = self.scene.player.pos;
                             self.level_editor.toggle(&mut self.scene, p_pos);
                             self.set_cursor_captured(!self.level_editor.active);
@@ -982,11 +1205,24 @@ impl ApplicationHandler for App {
                             self.left_mouse_held = false;
                             self.right_mouse_held = false;
                         }
+                    } else if code == KeyCode::KeyM && !repeat {
+                        if self.active_scene == ActiveScene::Gameplay
+                            && !self.paused
+                            && !self.level_editor.active
+                            && self.active_npc_dialog.is_none()
+                        {
+                            self.inventory_open = false;
+                            self.minimap.is_open = !self.minimap.is_open;
+                            self.set_cursor_captured(!self.minimap.is_open);
+                            self.keys.clear();
+                        }
                     } else if code == KeyCode::Tab && !repeat {
                         if self.active_scene == ActiveScene::Gameplay
                             && !self.paused
                             && !self.level_editor.active
+                            && self.active_npc_dialog.is_none()
                         {
+                            self.minimap.is_open = false;
                             self.inventory_open = !self.inventory_open;
                             self.set_cursor_captured(!self.inventory_open);
                             self.keys.clear();
@@ -995,9 +1231,22 @@ impl ApplicationHandler for App {
                         if self.active_scene == ActiveScene::Gameplay
                             && !self.paused
                             && !self.inventory_open
+                            && !self.minimap.is_open
+                            && self.active_npc_dialog.is_none()
                             && !self.level_editor.active
                         {
-                            self.scene.try_pickup_nearest();
+                            if !self.scene.try_pickup_nearest() {
+                                if let Some(npc_idx) = self.scene.nearest_npc() {
+                                    let offered = if self.scene.active_quest.is_none() {
+                                        Some(self.scene.generate_quest_for_npc(npc_idx))
+                                    } else {
+                                        None
+                                    };
+                                    self.active_npc_dialog = Some((npc_idx, offered));
+                                    self.set_cursor_captured(false);
+                                    self.keys.clear();
+                                }
+                            }
                         } else {
                             self.keys.insert(code);
                         }
@@ -1035,7 +1284,12 @@ impl ApplicationHandler for App {
         _device_id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
-        if self.active_scene == ActiveScene::Gameplay && !self.paused && !self.inventory_open {
+        if self.active_scene == ActiveScene::Gameplay
+            && !self.paused
+            && !self.inventory_open
+            && !self.minimap.is_open
+            && self.active_npc_dialog.is_none()
+        {
             if self.level_editor.active {
                 if self.right_mouse_held {
                     if let DeviceEvent::MouseMotion { delta } = event {

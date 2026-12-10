@@ -7,6 +7,7 @@ use winit::window::Window;
 use crate::character_asset::{CharacterAsset, SkinnedVertex, MAX_BONES};
 use crate::game_objects::terrain_object::{TerrainObject, TERRAIN_GRID_SIZE};
 use crate::game_settings::ShadowQuality;
+use crate::render_culling::Frustum;
 use crate::system_info::GpuInfo;
 use crate::user_interface::{build_font_atlas, UiDrawList, UiVertex};
 
@@ -1083,6 +1084,11 @@ impl Renderer {
             );
         }
 
+        let cascade_frustums = [
+            Frustum::from_view_proj(cascade_matrices[0]),
+            Frustum::from_view_proj(cascade_matrices[1]),
+            Frustum::from_view_proj(cascade_matrices[2]),
+        ];
         let mut cascade_counts = [0usize; 3];
         for c in 0..3 {
             self.queue.write_buffer(
@@ -1095,9 +1101,26 @@ impl Renderer {
 
             self.shadow_scratch.clear();
             for inst in &instances[..count] {
-                // Otimização do CLAUDE.md (Milestone 10): no cascade 2, ignorar objetos pequenos (< 2m)
-                if c == 2 && inst.max_scale() < 2.0 {
+                let scale = inst.max_scale();
+                // Cascade 2 ignora objetos pequenos (< 2m)
+                if c == 2 && scale < 2.0 {
                     continue;
+                }
+                let pos = Vec3::new(inst.model[3][0], inst.model[3][1], inst.model[3][2]);
+                let radius = scale * 1.2 + 0.5;
+                // Frustum culling do cascade
+                if !cascade_frustums[c].intersects_sphere(pos, radius) {
+                    continue;
+                }
+                // Evita redesenhar objetos já inteiramente cobertos pelo cascade anterior (com margem de overlap)
+                if c > 0 {
+                    let inner_margin = CASCADE_SPLITS[c - 1] * 0.78 - radius;
+                    if inner_margin > 0.0
+                        && (pos.x - player_pos.x).abs() < inner_margin
+                        && (pos.z - player_pos.z).abs() < inner_margin
+                    {
+                        continue;
+                    }
                 }
                 self.shadow_scratch.push(*inst);
             }
